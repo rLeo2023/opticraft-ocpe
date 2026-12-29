@@ -94,6 +94,12 @@ private:
 	// the rule (fluids, ice, leaves, stairs/slabs, snow, portal, breakable,
 	// redstone repeater) still goes through the real virtual call unchanged.
 	bool shouldRenderFace(Block *block, int_t i, int_t j, int_t k, int_t side);
+#if PLATFORM_PSP
+	bool tryRenderSimpleCubeFaceFast(Block *block, Tessellator *tessellator, int_t side,
+		tess_coord_t x, tess_coord_t y, tess_coord_t z,
+		tess_coord_t u0, tess_coord_t u1, tess_coord_t v0, tess_coord_t v1,
+		int_t faceRotation);
+#endif
 	int_t fixAoSideGrassTexture(int_t texture, int_t x, int_t y, int_t z, int_t side, float red, float green, float blue);
 	bool hasSnowNeighbours(int_t x, int_t y, int_t z);
 	void renderBetterSnow(int_t x, int_t y, int_t z, double maxY = -1.0);

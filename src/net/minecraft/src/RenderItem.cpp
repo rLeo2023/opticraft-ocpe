@@ -259,6 +259,22 @@ void RenderItem::doRenderItem(EntityItem* entityitem, double d, double d1, doubl
     renderPopMatrix();
 }
 
+#if PLATFORM_PSP
+namespace
+{
+struct PspBlockIconCacheEntry
+{
+    int blockId = -1;
+    int damage = -1;
+    int textureId = -1;
+    bool useColor = false;
+    RenderCapturedMesh mesh;
+};
+PspBlockIconCacheEntry s_pspBlockIconCache[16];
+}
+extern void pspSetActiveBlockIconCapture(RenderCapturedMesh *target, bool *hasDrawFlag);
+#endif
+
 void RenderItem::drawItemIntoGui(FontRenderer* fontrenderer, RenderEngine* renderengine, int i, int j, int k, int l, int i1) {
     if (!ItemStack::isValidItemID(i)) {
         return;
@@ -328,9 +344,39 @@ void RenderItem::drawItemIntoGui(FontRenderer* fontrenderer, RenderEngine* rende
             renderColor4f(f2, f4, f5, 1.0f);
         }
         renderRotate(-90.0f, 0.0f, 1.0f, 0.0f);
+#if PLATFORM_PSP
+        const int pspTexId = blockTexture > 0 ? blockTexture : renderengine->getTexture("/terrain.png");
+        const int pspSlot = ((blockId * 31) ^ j) & 15;
+        PspBlockIconCacheEntry &pspEntry = s_pspBlockIconCache[pspSlot];
+        if (pspEntry.blockId == blockId && pspEntry.damage == j &&
+            pspEntry.textureId == pspTexId && pspEntry.useColor == field_27004_a &&
+            !pspEntry.mesh.empty())
+        {
+            renderDrawCaptured(pspEntry.mesh);
+        }
+        else
+        {
+            pspEntry.mesh.clear();
+            pspEntry.blockId = -1;
+            bool pspHasDraw = false;
+            pspSetActiveBlockIconCapture(&pspEntry.mesh, &pspHasDraw);
+            renderBlocks->field_31088_b = field_27004_a;
+            renderBlocks->renderBlockOnInventory(block, j, 1.0f);
+            renderBlocks->field_31088_b = true;
+            pspSetActiveBlockIconCapture(nullptr, nullptr);
+            if (pspHasDraw && !pspEntry.mesh.empty())
+            {
+                pspEntry.blockId = blockId;
+                pspEntry.damage = j;
+                pspEntry.textureId = pspTexId;
+                pspEntry.useColor = field_27004_a;
+            }
+        }
+#else
         renderBlocks->field_31088_b = field_27004_a;
         renderBlocks->renderBlockOnInventory(block, j, 1.0f);
         renderBlocks->field_31088_b = true;
+#endif
         renderPopMatrix();
         renderDisable(RenderCapability::DepthTest);
         renderEnable(RenderCapability::CullFace);

@@ -465,6 +465,24 @@ bool RenderBlocks::renderSimpleOpaqueCube3ds(Block *block, int_t i, int_t j, int
 }
 #endif
 
+#if PLATFORM_PSP
+bool RenderBlocks::tryRenderSimpleCubeFaceFast(Block *block, Tessellator *tessellator, int_t side,
+	tess_coord_t x, tess_coord_t y, tess_coord_t z,
+	tess_coord_t u0, tess_coord_t u1, tess_coord_t v0, tess_coord_t v1,
+	int_t faceRotation)
+{
+	if (!dsFaceMaskActive || (dsFaceMask & (1u << side)) == 0)
+		return false;
+
+	const bool eligible = block != nullptr && tessellator == &Tessellator::instance &&
+		faceRotation == 0 && !flipTexture &&
+		static_cast<int_t>(x) == dsFaceX && static_cast<int_t>(y) == dsFaceY &&
+		static_cast<int_t>(z) == dsFaceZ;
+	return eligible && tessellator->addAxisAlignedUnitFaceWithUVFast(
+		side, x, y, z, u0, u1, v0, v1);
+}
+#endif
+
 #if PLATFORM_PC_LEGACY
 void RenderBlocks::setPcLegacyCompactTerrainMesh(RenderCapturedMesh *mesh, int_t originX, int_t originY, int_t originZ)
 {
@@ -4141,6 +4159,13 @@ void RenderBlocks::renderBottomFace(Block *block, tess_coord_t d, tess_coord_t d
 	}
 	else
 	{
+#if PLATFORM_PSP
+		if (tryRenderSimpleCubeFaceFast(block, tessellator, 0, d, d1, d2, d3, d4, d5, d6, bottomFaceRotation))
+		{
+			restoreNaturalTextureTransform();
+			return;
+		}
+#endif
 		tessellator->addVertexWithUV(d11, d13, d15, d8, d10);
 		tessellator->addVertexWithUV(d11, d13, d14, d3, d5);
 		tessellator->addVertexWithUV(d12, d13, d14, d7, d9);
@@ -4247,6 +4272,13 @@ void RenderBlocks::renderTopFace(Block *block, tess_coord_t d, tess_coord_t d1, 
 	}
 	else
 	{
+#if PLATFORM_PSP
+		if (tryRenderSimpleCubeFaceFast(block, tessellator, 1, d, d1, d2, d3, d4, d5, d6, topFaceRotation))
+		{
+			restoreNaturalTextureTransform();
+			return;
+		}
+#endif
 		tessellator->addVertexWithUV(d12, d13, d15, d4, d6);
 		tessellator->addVertexWithUV(d12, d13, d14, d7, d9);
 		tessellator->addVertexWithUV(d11, d13, d14, d3, d5);
@@ -4355,6 +4387,13 @@ void RenderBlocks::renderEastFace(Block *block, tess_coord_t d, tess_coord_t d1,
 	}
 	else
 	{
+#if PLATFORM_PSP
+		if (tryRenderSimpleCubeFaceFast(block, tessellator, 2, d, d1, d2, d3, d4, d5, d6, eastFaceRotation))
+		{
+			restoreNaturalTextureTransform();
+			return;
+		}
+#endif
 		tessellator->addVertexWithUV(d12, d15, d16, d8, d10);
 		tessellator->addVertexWithUV(d13, d15, d16, d3, d5);
 		tessellator->addVertexWithUV(d13, d14, d16, d9, d11);
@@ -4463,6 +4502,13 @@ void RenderBlocks::renderWestFace(Block *block, tess_coord_t d, tess_coord_t d1,
 	}
 	else
 	{
+#if PLATFORM_PSP
+		if (tryRenderSimpleCubeFaceFast(block, tessellator, 3, d, d1, d2, d3, d4, d5, d6, westFaceRotation))
+		{
+			restoreNaturalTextureTransform();
+			return;
+		}
+#endif
 		tessellator->addVertexWithUV(d12, d15, d16, d3, d5);
 		tessellator->addVertexWithUV(d12, d14, d16, d9, d11);
 		tessellator->addVertexWithUV(d13, d14, d16, d4, d6);
@@ -4571,6 +4617,13 @@ void RenderBlocks::renderNorthFace(Block *block, tess_coord_t d, tess_coord_t d1
 	}
 	else
 	{
+#if PLATFORM_PSP
+		if (tryRenderSimpleCubeFaceFast(block, tessellator, 4, d, d1, d2, d3, d4, d5, d6, northFaceRotation))
+		{
+			restoreNaturalTextureTransform();
+			return;
+		}
+#endif
 		tessellator->addVertexWithUV(d12, d14, d16, d8, d10);
 		tessellator->addVertexWithUV(d12, d14, d15, d3, d5);
 		tessellator->addVertexWithUV(d12, d13, d15, d9, d11);
@@ -4679,6 +4732,13 @@ void RenderBlocks::renderSouthFace(Block *block, tess_coord_t d, tess_coord_t d1
 	}
 	else
 	{
+#if PLATFORM_PSP
+		if (tryRenderSimpleCubeFaceFast(block, tessellator, 5, d, d1, d2, d3, d4, d5, d6, southFaceRotation))
+		{
+			restoreNaturalTextureTransform();
+			return;
+		}
+#endif
 		tessellator->addVertexWithUV(d12, d13, d16, d9, d11);
 		tessellator->addVertexWithUV(d12, d13, d15, d4, d6);
 		tessellator->addVertexWithUV(d12, d14, d15, d8, d10);

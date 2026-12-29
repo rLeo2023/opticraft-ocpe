@@ -18,7 +18,7 @@ static int32_t floatToRawIntBits(float f)
 	return result;
 }
 
-#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM)
+#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || PLATFORM_PSP
 static inline void writeFastTerrainVertex(int_t *dst, int_t xBits, int_t yBits, int_t zBits,
 	int_t uBits, int_t vBits, int_t color, int_t brightness)
 {
@@ -100,6 +100,19 @@ void Tessellator::ensureRawBufferCapacity(int_t additionalInts)
 	bufferSize = newSize;
 }
 
+#if PLATFORM_PSP
+namespace
+{
+RenderCapturedMesh *g_pspBlockIconCaptureTarget = nullptr;
+bool *g_pspBlockIconCaptureHasDraw = nullptr;
+}
+void pspSetActiveBlockIconCapture(RenderCapturedMesh *target, bool *hasDrawFlag)
+{
+    g_pspBlockIconCaptureTarget = target;
+    g_pspBlockIconCaptureHasDraw = hasDrawFlag;
+}
+#endif
+
 int_t Tessellator::draw()
 {
 	if (!isDrawing)
@@ -124,6 +137,13 @@ int_t Tessellator::draw()
 		mesh.normalOffset = 24;
 		mesh.hasBrightness = hasBrightness;
 		mesh.brightnessOffset = 28;
+#if PLATFORM_PSP
+		if (g_pspBlockIconCaptureTarget != nullptr)
+		{
+			if (renderCaptureInterleaved(mesh, *g_pspBlockIconCaptureTarget, true) && g_pspBlockIconCaptureHasDraw != nullptr)
+				*g_pspBlockIconCaptureHasDraw = true;
+		}
+#endif
 		(void)renderDrawInterleaved(mesh);
 	}
 
@@ -234,7 +254,13 @@ Tessellator *Tessellator::getSubTessellator(int_t textureId)
 
     std::unique_ptr<Tessellator> &slot = subTessellators[textureId];
     if (!slot)
+    {
+#if PLATFORM_PSP
+        slot.reset(new Tessellator(0x2000)); // 32 KB initial instead of 512 KB
+#else
         slot.reset(new Tessellator(bufferSize));
+#endif
+    }
     Tessellator *sub = slot.get();
     if (!sub->isDrawing)
         sub->startDrawing(drawMode);
@@ -448,7 +474,7 @@ void Tessellator::addVertexWithUV(tess_coord_t d, tess_coord_t d1, tess_coord_t 
 	addVertex(d, d1, d2);
 }
 
-#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM)
+#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || PLATFORM_PSP
 bool Tessellator::addAxisAlignedFaceWithUVFast(int_t side, tess_coord_t x, tess_coord_t y, tess_coord_t z,
 	tess_coord_t width, tess_coord_t height,
 	tess_coord_t u0, tess_coord_t u1, tess_coord_t v0, tess_coord_t v1)
