@@ -19,6 +19,74 @@
 #include "NBTTagCompound.h"
 #include "NBTTagIntArray.h"
 
+#if PLATFORM_PSP
+#include <cstdint>
+#include <new>
+
+namespace
+{
+// Fixed 64-byte slab pool for short-lived NBTTag* allocations during chunk
+// load, save, and autosave. Keeps thousands of tiny 32-64 B tag allocations
+// completely off newlib dlmalloc to prevent heap fragmentation.
+constexpr std::size_t kNbtPoolSlotSize = 64u;
+constexpr std::size_t kNbtPoolSlotCount = 1024u;
+
+alignas(64) unsigned char s_nbtPoolSlab[kNbtPoolSlotCount * kNbtPoolSlotSize];
+void *s_nbtPoolFreeHead = nullptr;
+bool s_nbtPoolReady = false;
+
+inline void ensureNbtPoolInit()
+{
+	if (s_nbtPoolReady)
+		return;
+	s_nbtPoolReady = true;
+	for (std::size_t i = 0; i + 1u < kNbtPoolSlotCount; ++i)
+	{
+		void **slot = reinterpret_cast<void **>(s_nbtPoolSlab + i * kNbtPoolSlotSize);
+		*slot = s_nbtPoolSlab + (i + 1u) * kNbtPoolSlotSize;
+	}
+	*reinterpret_cast<void **>(s_nbtPoolSlab + (kNbtPoolSlotCount - 1u) * kNbtPoolSlotSize) = nullptr;
+	s_nbtPoolFreeHead = s_nbtPoolSlab;
+}
+} // namespace
+
+void *NBTBase::operator new(std::size_t size)
+{
+	if (size <= kNbtPoolSlotSize)
+	{
+		ensureNbtPoolInit();
+		if (s_nbtPoolFreeHead != nullptr)
+		{
+			void *slot = s_nbtPoolFreeHead;
+			s_nbtPoolFreeHead = *reinterpret_cast<void **>(slot);
+			return slot;
+		}
+	}
+	return ::operator new(size);
+}
+
+void NBTBase::operator delete(void *ptr) noexcept
+{
+	if (ptr == nullptr)
+		return;
+	const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(ptr);
+	const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(s_nbtPoolSlab);
+	const std::uintptr_t end = start + sizeof(s_nbtPoolSlab);
+	if (addr >= start && addr < end)
+	{
+		*reinterpret_cast<void **>(ptr) = s_nbtPoolFreeHead;
+		s_nbtPoolFreeHead = ptr;
+		return;
+	}
+	::operator delete(ptr);
+}
+
+void NBTBase::operator delete(void *ptr, std::size_t) noexcept
+{
+	NBTBase::operator delete(ptr);
+}
+#endif
+
 NBTBase::NBTBase()
 {
 }

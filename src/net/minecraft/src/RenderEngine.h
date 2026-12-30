@@ -86,7 +86,7 @@ public:
 private:
 	std::vector<int_t> getImagePixelsARGB(BufferedImage *bufferedimage);
 	void copyImagePixelsARGB(BufferedImage *bufferedimage, std::vector<int_t> &ai);
-	std::unique_ptr<BufferedImage> readTextureImage(std::istream *inputstream);
+	std::unique_ptr<BufferedImage> readTextureImage(std::istream *inputstream, int_t maxDim = 0);
 	std::unique_ptr<BufferedImage> unwrapImageByColumns(BufferedImage *bufferedimage);
 	std::unique_ptr<BufferedImage> createMissingTexture();
 

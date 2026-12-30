@@ -29,6 +29,15 @@ BiomeCacheBlock *BiomeCache::getBiomeCacheBlock(int_t x, int_t z)
     auto found = cacheMap.find(key);
     if (found == cacheMap.end())
     {
+#if PLATFORM_PSP
+        constexpr std::size_t kPspMaxBiomeCacheBlocks = 32u;
+        while (cacheOrder.size() >= kPspMaxBiomeCacheBlocks)
+        {
+            const ulong_t oldKey = cacheOrder.front();
+            cacheOrder.erase(cacheOrder.begin());
+            cacheMap.erase(oldKey);
+        }
+#endif
         auto block = std::make_unique<BiomeCacheBlock>(this, chunkX, chunkZ);
         BiomeCacheBlock *raw = block.get();
         cacheMap.emplace(key, std::move(block));

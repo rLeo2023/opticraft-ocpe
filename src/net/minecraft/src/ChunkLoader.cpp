@@ -208,7 +208,7 @@ namespace
 		}
 	}
 
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 	int_t readPackedNibble(const std::vector<byte_t> &bytes, std::size_t index)
 	{
 		const byte_t packed = bytes[index >> 1];
@@ -256,7 +256,7 @@ namespace
 					const int_t sectionIndex = y >> 4;
 					if (storage[sectionIndex] == nullptr)
 					{
-						storage[sectionIndex] = new ExtendedBlockStorage(sectionIndex << 4);
+						storage[sectionIndex] = ExtendedBlockStorage::acquire(sectionIndex << 4);
 						sectionBlocks[sectionIndex] = &storage[sectionIndex]->func_48692_g();
 					}
 
@@ -560,7 +560,7 @@ Chunk *ChunkLoader::loadChunkBlocksFromCompound(World *world, NBTTagCompound *nb
 
 	int_t i = nbttagcompound->getInteger("xPos");
 	int_t j = nbttagcompound->getInteger("zPos");
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 	const std::vector<byte_t> &blocks = nbttagcompound->getByteArrayRef("Blocks");
 #else
 	std::vector<byte_t> blocks = nbttagcompound->getByteArray("Blocks");
@@ -573,7 +573,7 @@ Chunk *ChunkLoader::loadChunkBlocksFromCompound(World *world, NBTTagCompound *nb
 	}
 
 	bool regenerateSkyLight = false;
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 	const std::vector<byte_t> &dataBytes = nbttagcompound->getByteArrayRef("Data");
 	const std::vector<byte_t> &skyBytes = nbttagcompound->getByteArrayRef("SkyLight");
 	const std::vector<byte_t> &blockLightBytes = nbttagcompound->getByteArrayRef("BlockLight");
@@ -644,7 +644,7 @@ Chunk *ChunkLoader::loadChunkBlocksFromCompound(World *world, NBTTagCompound *nb
 	}
 #endif
 
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 	const std::vector<byte_t> &hm = nbttagcompound->getByteArrayRef("HeightMap");
 #else
 	std::vector<byte_t> hm = nbttagcompound->getByteArray("HeightMap");

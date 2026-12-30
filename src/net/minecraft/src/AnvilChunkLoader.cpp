@@ -681,12 +681,12 @@ Chunk *AnvilChunkLoader::readChunkBlocksFromLevel(World *world, NBTTagCompound *
                 section->func_48700_f(), hasSky,
                 section->getBlocklightArray().data, section->getSkylightArray().data))
         {
-            delete storage[sectionY];
+            ExtendedBlockStorage::release(storage[sectionY]);
             storage[sectionY] = nullptr;
             continue;
         }
 
-        delete storage[sectionY];
+        ExtendedBlockStorage::release(storage[sectionY]);
         storage[sectionY] = section.release();
     }
 

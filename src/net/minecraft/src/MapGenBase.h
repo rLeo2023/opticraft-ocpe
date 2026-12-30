@@ -2,6 +2,7 @@
 
 #include "java/Random.h"
 #include "java/Type.h"
+#include "platform/PlatformConfig.h"
 
 class IChunkProvider;
 class World;
@@ -18,6 +19,10 @@ public:
                           int_t chunkX, int_t chunkZ, byte_t blocks[]);
 
     void setWorldChunkManagerOverride(WorldChunkManager *manager);
+
+#if PLATFORM_PSP
+    virtual bool generateOnPspMe(World *, int_t, int_t, byte_t[]) { return false; }
+#endif
 
     // Resumable form of generate(). Runs at most sourceBudget source columns of
     // the sweep starting at cursor, advances cursor, and returns true once the

@@ -18,7 +18,10 @@
 #include <iterator>
 #include <stdexcept>
 #if PLATFORM_PSP
+#include <pspsysmem.h>
 #include "psp/render/PspDepthOcclusion.h"
+#include "psp/system/PspBootstrap.h"
+#include "psp/system/PspMeshArena.h"
 extern "C" void renderPspGetActiveMatrices(float outModelView[16], float outProjection[16]);
 #endif
 #if PLATFORM_PS2
@@ -99,6 +102,9 @@ extern "C" void renderPspGetActiveMatrices(float outModelView[16], float outProj
 #include "RenderList.h"
 #endif
 #include "RenderManager.h"
+#if PLATFORM_PSP
+#include "RenderLiving.h"
+#endif
 #include "RenderSorter.h"
 #include "EntitySorter.h"
 #include "SoundManager.h"
@@ -295,19 +301,20 @@ RenderGlobal::RenderGlobal(Minecraft *minecraft, RenderEngine *renderengine)
 	int_t i = 256 / byte1 + 2;
 #endif
 	float f = 16.0f;
+	tessellator->startDrawingQuads();
 
 	for (int_t j = -byte1 * i; j <= byte1 * i; j += byte1)
 	{
 		for (int_t l = -byte1 * i; l <= byte1 * i; l += byte1)
 		{
-			tessellator->startDrawingQuads();
 			tessellator->addVertex(j + 0, f, l + 0);
 			tessellator->addVertex(j + byte1, f, l + 0);
 			tessellator->addVertex(j + byte1, f, l + byte1);
 			tessellator->addVertex(j + 0, f, l + byte1);
-			tessellator->draw();
 		}
 	}
+
+	tessellator->draw();
 
 	renderEndDisplayList();
 
@@ -493,10 +500,18 @@ void RenderGlobal::loadRenderers()
 		for (int_t i = 0; i < renderChunksWide * renderChunksTall * renderChunksDeep; i++)
 		{
 			if (worldRenderers[i] != nullptr)
+			{
+#if PLATFORM_PSP
+				worldRenderers[i]->pspEvictDisplayLists();
+#endif
 				delete worldRenderers[i];
+			}
 		}
 		delete[] worldRenderers;
 		delete[] sortedWorldRenderers;
+#if PLATFORM_PSP
+		renderPspPurgeVboPool();
+#endif
 	}
 
 #if PLATFORM_CONSOLE_LOW || PLATFORM_PC_LEGACY
@@ -800,6 +815,32 @@ void RenderGlobal::renderEntities(Vec3D *vec3d, ICamera *icamera, float f)
 				continue;
 			}
 		}
+#if PLATFORM_PSP
+		float pspMobFadeAlpha = 1.0f;
+		if (entity1 != mc->renderViewEntity && !entity1->ignoreFrustumCheck &&
+			!entity1->isPlayer() && CAST_MEMO(EntityLiving, entity1) != nullptr)
+		{
+			const float dx = static_cast<float>(entity1->posX - vec3d->xCoord);
+			const float dz = static_cast<float>(entity1->posZ - vec3d->zCoord);
+			const float distSq = dx * dx + dz * dz;
+			float fogFar = static_cast<float>(Config::getRenderDistanceFine()) * 0.92f;
+			if (fogFar < 18.0f)
+				fogFar = 18.0f;
+			if (distSq >= fogFar * fogFar)
+				continue;
+			const float fadeStart = fogFar * 0.68f;
+			if (distSq > fadeStart * fadeStart)
+			{
+				const float dist = MathHelper::sqrt_float(distSq);
+				float t = (fogFar - dist) / (fogFar - fadeStart);
+				if (t <= 0.02f)
+					continue;
+				if (t > 1.0f)
+					t = 1.0f;
+				pspMobFadeAlpha = t * t * (3.0f - 2.0f * t);
+			}
+		}
+#endif
 		if (!entity1->isInRangeToRenderVec3D(vec3d))
 		{
 #if PLATFORM_PS2 && MC_LOG_LEVEL > 2
@@ -897,7 +938,13 @@ void RenderGlobal::renderEntities(Vec3D *vec3d, ICamera *icamera, float f)
 					entity1->entityId, ps2_gs_queue_used_bytes(), ps2_gs_queue_capacity_bytes(), ps2_gs_queue_overflow_count());
 			}
 #endif
+#if PLATFORM_PSP
+			RenderLiving::setPspDistanceFadeAlpha(pspMobFadeAlpha);
+#endif
 			RenderManager::instance->renderEntity(entity1, f);
+#if PLATFORM_PSP
+			RenderLiving::setPspDistanceFadeAlpha(1.0f);
+#endif
 #if PLATFORM_PROFILE_RENDER_PHASES
 			platformProfileRenderPhaseEnd(cycEntDraw, PlatformRenderPhase::EntityDraw);
 			platformProfileEntityDraw(cycEntDraw, entity1);
@@ -1388,7 +1435,26 @@ int_t RenderGlobal::sortAndRender(EntityLiving *entityliving, int_t i, double d)
 		// culling: the nearest chunks must be rendered first so the depth buffer
 		// holds the closest occluders before farther chunks' boxes are queried.
 		int_t totalRenderers = renderChunksWide * renderChunksTall * renderChunksDeep;
+#if PLATFORM_PSP
+		// When walking, sortedWorldRenderers is already nearly sorted; insertion
+		// sort runs in O(N) with zero recursion and produces the exact same order.
+		{
+			EntitySorter sorter(entityliving);
+			for (int_t idx = 1; idx < totalRenderers; ++idx)
+			{
+				WorldRenderer *key = sortedWorldRenderers[idx];
+				int_t pos = idx - 1;
+				while (pos >= 0 && sorter(key, sortedWorldRenderers[pos]))
+				{
+					sortedWorldRenderers[pos + 1] = sortedWorldRenderers[pos];
+					--pos;
+				}
+				sortedWorldRenderers[pos + 1] = key;
+			}
+		}
+#else
 		std::sort(sortedWorldRenderers, sortedWorldRenderers + totalRenderers, EntitySorter(entityliving));
+#endif
 	}
 
 	// Keep the display-list cache below its high-water mark before the per-frame
@@ -1398,6 +1464,7 @@ int_t RenderGlobal::sortAndRender(EntityLiving *entityliving, int_t i, double d)
 	if (i == 0)
 		evictWiiMeshCache(entityliving);
 #endif
+
 
 	RenderHelper::disableStandardItemLighting();
 	if (i == 0 && Config::isSmoothFps())
@@ -1671,9 +1738,8 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 			ps2CullTerrainByFog = true;
 #if PLATFORM_PSP
 			const int_t visRadius = platformViewDistanceVisibleRadius();
-			const float loadedEdge = static_cast<float>(visRadius * 16);
-			const float edgeInset = (visRadius >= 4) ? 15.0f : 6.0f;
-			ps2TerrainCullDistance = (loadedEdge > edgeInset) ? (loadedEdge - edgeInset) : loadedEdge;
+			const float targetFogEnd = (visRadius >= 4) ? 46.0f : ((visRadius == 3) ? 34.0f : 22.0f);
+			ps2TerrainCullDistance = targetFogEnd + 2.0f;
 #else
 			ps2TerrainCullDistance = static_cast<float>(platformViewDistanceVisibleRadius() * 16);
 #endif
@@ -1693,16 +1759,67 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 #endif
 
 #if PLATFORM_PSP
+	// DS-style adaptive backoff + camera memoization for PspDepthOcclusion:
+	// - When camera & mesh epoch haven't moved, reuse cached pspDepthOccluded in 0 ms.
+	// - When a pass occludes < 2 sections (e.g. Superflat / open plains), sleep
+	//   30..960 frames (resetting when crossing into a new chunk section).
 	bool pspDepthActive = false;
-	if (k == 0 && i == 0 && entityliving != nullptr && !XRayMode::active())
+	bool pspDepthReuseMemo = false;
+	int pspDepthHiddenThisFrame = 0;
+	static int s_pspDepthRestFrames = 0;
+	static int s_pspDepthRestLength = 30;
+	static int s_pspDepthSectionKey = 0;
+	static bool s_pspDepthMemoValid = false;
+	static int s_pspMemoEx = 0, s_pspMemoEy = 0, s_pspMemoEz = 0;
+	static int s_pspMemoYaw = 0, s_pspMemoPitch = 0;
+	static int_t s_pspMemoUpdated = -1;
+	// Only run software depth occlusion at >= 4 chunks (renderChunksWide > 7),
+	// so 3-chunk and Superflat worlds skip CPU rasterization while moving.
+	if (k == 0 && i == 0 && renderChunksWide > 7 && entityliving != nullptr && !XRayMode::active())
 	{
-		float pspMv[16], pspProj[16];
-		renderPspGetActiveMatrices(pspMv, pspProj);
 		const double eyeX = entityliving->lastTickPosX + (entityliving->posX - entityliving->lastTickPosX) * d;
 		const double eyeY = entityliving->lastTickPosY + (entityliving->posY - entityliving->lastTickPosY) * d +
 			static_cast<double>(entityliving->getEyeHeight());
 		const double eyeZ = entityliving->lastTickPosZ + (entityliving->posZ - entityliving->lastTickPosZ) * d;
-		pspDepthActive = PspDepthOcclusion::beginFrame(pspMv, pspProj, eyeX, eyeY, eyeZ);
+		const int sx = MathHelper::floor_double(eyeX) >> 4;
+		const int sy = MathHelper::floor_double(eyeY) >> 4;
+		const int sz = MathHelper::floor_double(eyeZ) >> 4;
+		const int secKey = (sx & 0x3FF) | ((sy & 0x3FF) << 10) | ((sz & 0x3FF) << 20);
+		if (secKey != s_pspDepthSectionKey)
+		{
+			s_pspDepthSectionKey = secKey;
+			s_pspDepthRestLength = 30;
+			if (s_pspDepthRestFrames > 30) s_pspDepthRestFrames = 30;
+			s_pspDepthMemoValid = false;
+		}
+		if (s_pspDepthRestFrames > 0)
+		{
+			--s_pspDepthRestFrames;
+			s_pspDepthMemoValid = false;
+		}
+		else
+		{
+			const int qEx = static_cast<int>(eyeX * 16.0);
+			const int qEy = static_cast<int>(eyeY * 16.0);
+			const int qEz = static_cast<int>(eyeZ * 16.0);
+			const int qYaw = static_cast<int>(entityliving->rotationYaw * 2.0f);
+			const int qPitch = static_cast<int>(entityliving->rotationPitch * 2.0f);
+			const int_t curUpd = WorldRenderer::chunksUpdated;
+			if (s_pspDepthMemoValid && qEx == s_pspMemoEx && qEy == s_pspMemoEy && qEz == s_pspMemoEz &&
+			    qYaw == s_pspMemoYaw && qPitch == s_pspMemoPitch && curUpd == s_pspMemoUpdated)
+			{
+				pspDepthReuseMemo = true;
+			}
+			else
+			{
+				float pspMv[16], pspProj[16];
+				renderPspGetActiveMatrices(pspMv, pspProj);
+				pspDepthActive = PspDepthOcclusion::beginFrame(pspMv, pspProj, eyeX, eyeY, eyeZ);
+				s_pspMemoEx = qEx; s_pspMemoEy = qEy; s_pspMemoEz = qEz;
+				s_pspMemoYaw = qYaw; s_pspMemoPitch = qPitch; s_pspMemoUpdated = curUpd;
+				s_pspDepthMemoValid = pspDepthActive;
+			}
+		}
 	}
 #endif
 	int_t l = 0;
@@ -1758,7 +1875,15 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 #endif
 
 #if PLATFORM_PSP
-		if (k == 0 && pspDepthActive && !xrayVisible)
+		if (k == 0 && pspDepthReuseMemo && !xrayVisible)
+		{
+			if (sortedRenderer->pspDepthOccluded)
+			{
+				renderersBeingOccluded++;
+				continue;
+			}
+		}
+		else if (k == 0 && pspDepthActive && !xrayVisible)
 		{
 			if (!PspDepthOcclusion::testBoxVisible(
 				sortedRenderer->posX, sortedRenderer->posY, sortedRenderer->posZ,
@@ -1766,6 +1891,7 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 			{
 				sortedRenderer->pspDepthOccluded = true;
 				renderersBeingOccluded++;
+				++pspDepthHiddenThisFrame;
 				continue;
 			}
 			sortedRenderer->pspDepthOccluded = false;
@@ -1782,6 +1908,10 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 					sortedRenderer->posX + ox, sortedRenderer->posY + oy, sortedRenderer->posZ + oz,
 					sortedRenderer->posX + ox + sx, sortedRenderer->posY + oy + sy, sortedRenderer->posZ + oz + sz);
 			}
+		}
+		else if (k == 0)
+		{
+			sortedRenderer->pspDepthOccluded = false;
 		}
 		else if (k == 1 && !xrayVisible && sortedRenderer->pspDepthOccluded)
 		{
@@ -1804,6 +1934,22 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 #endif
 	}
 
+#if PLATFORM_PSP
+	if (k == 0 && pspDepthActive)
+	{
+		if (pspDepthHiddenThisFrame < 2)
+		{
+			s_pspDepthRestFrames = s_pspDepthRestLength;
+			if (s_pspDepthRestLength < 960)
+				s_pspDepthRestLength = std::min(960, s_pspDepthRestLength * 2);
+			s_pspDepthMemoValid = false;
+		}
+		else
+		{
+			s_pspDepthRestLength = 30;
+		}
+	}
+#endif
 	double d1 = entityliving->lastTickPosX + (entityliving->posX - entityliving->lastTickPosX) * d;
 	double d2 = entityliving->lastTickPosY + (entityliving->posY - entityliving->lastTickPosY) * d;
 	double d3 = entityliving->lastTickPosZ + (entityliving->posZ - entityliving->lastTickPosZ) * d;
@@ -1918,10 +2064,23 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 		const float eyeX = static_cast<float>(d1);
 		const float eyeY = static_cast<float>(d2);
 		const float eyeZ = static_cast<float>(d3);
+		bool pspAlphaTestOn = true;
 		for (WorldRenderer *worldrenderer : renderBatchRenderers)
 		{
 			if (worldrenderer == nullptr)
 				continue;
+			const float rdx = static_cast<float>(worldrenderer->posXPlus) - eyeX;
+			const float rdy = static_cast<float>(worldrenderer->posYPlus) - eyeY;
+			const float rdz = static_cast<float>(worldrenderer->posZPlus) - eyeZ;
+			const float distSq = rdx * rdx + rdy * rdy + rdz * rdz;
+			const bool wantAlpha = worldrenderer->pspPass0HasNonLeafAlphaTest ||
+				(worldrenderer->pspPass0NeedsAlphaTest && distSq < 36.0f * 36.0f);
+			if (wantAlpha != pspAlphaTestOn)
+			{
+				if (wantAlpha) renderEnable(RenderCapability::AlphaTest);
+				else renderDisable(RenderCapability::AlphaTest);
+				pspAlphaTestOn = wantAlpha;
+			}
 			const bool useBucketCull = (mc == nullptr || mc->gameSettings == nullptr || mc->gameSettings->thirdPersonView == 0);
 			unsigned int mask = 0x7Fu;
 			if (useBucketCull)
@@ -1941,6 +2100,8 @@ int_t RenderGlobal::renderSortedRenderers(int_t i, int_t j, int_t k, double d)
 				static_cast<float>(worldrenderer->posY) - eyeY,
 				static_cast<float>(worldrenderer->posZ) - eyeZ);
 		}
+		if (!pspAlphaTestOn)
+			renderEnable(RenderCapability::AlphaTest);
 		if (mc != nullptr && mc->entityRenderer != nullptr)
 			mc->entityRenderer->disableLightmap(d);
 		return l;
@@ -2119,6 +2280,63 @@ void RenderGlobal::renderSky(float f)
 		float sunriseEdgeBlue = af[2];
 		applyPs2LegacyAtmosphereRgb(mc, sunriseEdgeRed, sunriseEdgeGreen, sunriseEdgeBlue);
 
+#if PLATFORM_PSP
+		// Subdivide the sunset dome into 6 concentric rings of small quads and
+		// disable backface culling so no giant triangle straddles the near plane
+		// or PSP GE 4096x4096 guardband and disappears at oblique camera angles.
+		renderDisable(RenderCapability::CullFace);
+		{
+			constexpr int_t kSegs = 16;
+			constexpr int_t kRings = 6;
+			float sinTbl[kSegs + 1];
+			float cosTbl[kSegs + 1];
+			for (int_t j = 0; j <= kSegs; ++j)
+			{
+				const float ang = ((float)j * 3.1415927f * 2.0f) / (float)kSegs;
+				sinTbl[j] = MathHelper::sin(ang);
+				cosTbl[j] = MathHelper::cos(ang);
+			}
+			tessellator->startDrawingQuads();
+			for (int_t r = 0; r < kRings; ++r)
+			{
+				const float t0 = (float)r / (float)kRings;
+				const float t1 = (float)(r + 1) / (float)kRings;
+				const float a0 = af[3] * (1.0f - t0);
+				const float a1 = af[3] * (1.0f - t1);
+				const float r0 = sunriseRed + (sunriseEdgeRed - sunriseRed) * t0;
+				const float g0 = sunriseGreen + (sunriseEdgeGreen - sunriseGreen) * t0;
+				const float b0 = sunriseBlue + (sunriseEdgeBlue - sunriseBlue) * t0;
+				const float r1 = sunriseRed + (sunriseEdgeRed - sunriseRed) * t1;
+				const float g1 = sunriseGreen + (sunriseEdgeGreen - sunriseGreen) * t1;
+				const float b1 = sunriseBlue + (sunriseEdgeBlue - sunriseBlue) * t1;
+				for (int_t j = 0; j < kSegs; ++j)
+				{
+					const float sA = sinTbl[j], cA = cosTbl[j];
+					const float sB = sinTbl[j + 1], cB = cosTbl[j + 1];
+					const float x0A = sA * 120.0f * t0;
+					const float y0A = 100.0f * (1.0f - t0) + cA * 120.0f * t0;
+					const float z0A = -cA * 40.0f * af[3] * t0;
+					const float x0B = sB * 120.0f * t0;
+					const float y0B = 100.0f * (1.0f - t0) + cB * 120.0f * t0;
+					const float z0B = -cB * 40.0f * af[3] * t0;
+					const float x1A = sA * 120.0f * t1;
+					const float y1A = 100.0f * (1.0f - t1) + cA * 120.0f * t1;
+					const float z1A = -cA * 40.0f * af[3] * t1;
+					const float x1B = sB * 120.0f * t1;
+					const float y1B = 100.0f * (1.0f - t1) + cB * 120.0f * t1;
+					const float z1B = -cB * 40.0f * af[3] * t1;
+					tessellator->setColorRGBA_F(r0, g0, b0, a0);
+					tessellator->addVertex(x0A, y0A, z0A);
+					tessellator->addVertex(x0B, y0B, z0B);
+					tessellator->setColorRGBA_F(r1, g1, b1, a1);
+					tessellator->addVertex(x1B, y1B, z1B);
+					tessellator->addVertex(x1A, y1A, z1A);
+				}
+			}
+			tessellator->draw();
+		}
+		renderEnable(RenderCapability::CullFace);
+#else
 		tessellator->startDrawing(6);
 		tessellator->setColorRGBA_F(sunriseRed, sunriseGreen, sunriseBlue, af[3]);
 		tessellator->addVertex(0.0f, 100.0f, 0.0f);
@@ -2135,6 +2353,7 @@ void RenderGlobal::renderSky(float f)
 		}
 
 		tessellator->draw();
+#endif
 		renderPopMatrix();
 		renderShadeModel(RenderShadeModel::Flat);
 	}
@@ -2162,10 +2381,31 @@ void RenderGlobal::renderSky(float f)
 		float f15 = 30.0f;
 		renderBindTexture(renderEngine->getTexture("/terrain/sun.png"));
 		tessellator->startDrawingQuads();
+#if PLATFORM_PSP
+		for (int_t sy = 0; sy < 4; ++sy)
+		{
+			const float v0 = (float)sy * 0.25f;
+			const float v1 = (float)(sy + 1) * 0.25f;
+			const float z0 = -f15 + (2.0f * f15) * v0;
+			const float z1 = -f15 + (2.0f * f15) * v1;
+			for (int_t sx = 0; sx < 4; ++sx)
+			{
+				const float u0 = (float)sx * 0.25f;
+				const float u1 = (float)(sx + 1) * 0.25f;
+				const float x0 = -f15 + (2.0f * f15) * u0;
+				const float x1 = -f15 + (2.0f * f15) * u1;
+				tessellator->addVertexWithUV(x0, 100.0f, z0, u0, v0);
+				tessellator->addVertexWithUV(x1, 100.0f, z0, u1, v0);
+				tessellator->addVertexWithUV(x1, 100.0f, z1, u1, v1);
+				tessellator->addVertexWithUV(x0, 100.0f, z1, u0, v1);
+			}
+		}
+#else
 		tessellator->addVertexWithUV(-f15, 100.0f, -f15, 0.0f, 0.0f);
 		tessellator->addVertexWithUV(f15, 100.0f, -f15, 1.0f, 0.0f);
 		tessellator->addVertexWithUV(f15, 100.0f, f15, 1.0f, 1.0f);
 		tessellator->addVertexWithUV(-f15, 100.0f, f15, 0.0f, 1.0f);
+#endif
 		tessellator->draw();
 
 		f15 = 20.0f;
@@ -2260,6 +2500,7 @@ void RenderGlobal::renderSky(float f)
 	else
 		renderColor3f(f1, f2, f3);
 
+#if !PLATFORM_PSP
 	if (Config::isSkyEnabled()) // OptiFine: Sky OFF (plano del horizonte/void)
 	{
 		renderPushMatrix();
@@ -2271,6 +2512,7 @@ void RenderGlobal::renderSky(float f)
 #endif
 		renderPopMatrix();
 	}
+#endif
 	renderEnable(RenderCapability::Texture2D);
 	renderDepthMask(true);
 }
@@ -2295,7 +2537,13 @@ void RenderGlobal::renderClouds(float f)
 
 	float f1 = (float)(mc->renderViewEntity->lastTickPosY + (mc->renderViewEntity->posY - mc->renderViewEntity->lastTickPosY) * (double)f);
 
+#if PLATFORM_PSP
+	// Use 16x16 cloud tiles: stays safely inside PSP GE's guardband while cutting
+	// per-frame CPU Tessellator cloud geometry by 4x.
+	byte_t byte0 = 16;
+#else
 	byte_t byte0 = 32;
+#endif
 #if defined(CTR_PLATFORM) || PLATFORM_PSP
 	// Vanilla's 512-block cloud band rides 108 blocks up -- beyond the
 	// 3DS's far plane (Config::getRenderDistanceFine(), 32 blocks), so the
@@ -2304,8 +2552,13 @@ void RenderGlobal::renderClouds(float f)
 	// far plane (the geometry is camera-relative either way); the band stays
 	// wider than the visible disc, like vanilla's does against its own far
 	// plane.
+#if PLATFORM_PSP
+	const int_t bandHalf = (std::min<int_t>(256,
+		static_cast<int_t>(Config::getRenderDistanceFine() * 1.4f) + byte0 - 1) / byte0) * byte0;
+#else
 	const int_t bandHalf = (std::min<int_t>(256,
 		static_cast<int_t>(Config::getRenderDistanceFine() * 1.2f) + byte0 - 1) / byte0) * byte0;
+#endif
 #else
 	const int_t i = 256 / byte0;
 	const int_t bandHalf = byte0 * i;
@@ -2348,7 +2601,13 @@ void RenderGlobal::renderClouds(float f)
 	float f9 = (worldObj->worldProvider->getCloudHeight() - f1) + 0.33f;
 #if defined(CTR_PLATFORM) || PLATFORM_PSP
 	{
+#if PLATFORM_PSP
+		// Keep cloud layer strictly inside the far plane at 2, 3, and 4 chunks
+		// (23 blocks at 2 chunks, 34.5 at 3 chunks, 46 at 4 chunks).
+		const float cloudCeiling = static_cast<float>(Config::getRenderDistanceFine()) * 0.72f;
+#else
 		const float cloudCeiling = static_cast<float>(Config::getRenderDistanceFine()) * 0.55f;
+#endif
 		if (f9 > cloudCeiling)
 			f9 = cloudCeiling;
 		else if (f9 < -cloudCeiling)
@@ -2706,10 +2965,38 @@ bool RenderGlobal::updateRenderers(EntityLiving *entityliving, bool flag)
 
 	rendererUpdateCandidates.clear();
 #if PLATFORM_PSP
-	const bool pspNearOnly = (PspBootstrap::freeHeapKb() < 1024);
+	const int pspFreeKb = PspBootstrap::freeHeapKb();
+	const int pspEvictThresholdKb = PspBootstrap::isSlimRam() ? 3500 : 1800;
+	const int pspNearThresholdKb = PspBootstrap::isSlimRam() ? 2048 : 1200;
+	const bool pspArenaTight = (pspMeshArenaSizeBytes() > 0 && pspMeshArenaFreeBytes() < (256u * 1024u));
+	const bool pspNearOnly = (pspFreeKb < pspNearThresholdKb);
 	const int_t pspCamCx = entityliving != nullptr ? JavaArithmetic::intShr(MathHelper::floor_double(entityliving->posX), 4) : 0;
 	const int_t pspCamCz = entityliving != nullptr ? JavaArithmetic::intShr(MathHelper::floor_double(entityliving->posZ), 4) : 0;
+	if ((pspFreeKb < pspEvictThresholdKb || pspArenaTight) && worldRenderers != nullptr)
+	{
+		const int_t totalRenderers = renderChunksWide * renderChunksTall * renderChunksDeep;
+		int evicted = 0;
+		for (int_t i = 0; i < totalRenderers && evicted < 4; ++i)
+		{
+			WorldRenderer *r = worldRenderers[i];
+			if (r == nullptr || !r->pspHoldsRecordedTerrain())
+				continue;
+			const int_t dcx = JavaArithmetic::intShr(r->posX, 4) - pspCamCx;
+			const int_t dcz = JavaArithmetic::intShr(r->posZ, 4) - pspCamCz;
+			const bool farChunk = (dcx < -2 || dcx > 2 || dcz < -2 || dcz > 2);
+			if (!r->isInFrustum && (farChunk || pspNearOnly))
+			{
+				r->pspEvictDisplayLists();
+				++evicted;
+			}
+		}
+		if (evicted > 0)
+			renderPspPurgeVboPool();
+	}
 #endif
+	const float movementX = entityliving != nullptr ? (float)entityliving->motionX : 0.0f;
+	const float movementZ = entityliving != nullptr ? (float)entityliving->motionZ : 0.0f;
+	const bool hasMovementPriority = movementX * movementX + movementZ * movementZ > 0.0004f;
 	for (WorldRenderer *candidate : worldRenderersToUpdate)
 	{
 		if (candidate == nullptr || !candidate->needsUpdate)
@@ -2725,6 +3012,10 @@ bool RenderGlobal::updateRenderers(EntityLiving *entityliving, bool flag)
 #endif
 #if PLATFORM_PS2
 		if ((flag || ps2MeshPressure) && !candidate->isInFrustum && !candidate->isTerrainBuildInProgress())
+			continue;
+#elif PLATFORM_PSP
+		if ((flag || hasMovementPriority) && !candidate->isInFrustum &&
+			!candidate->isTerrainBuildInProgress() && !candidate->urgentRebuild)
 			continue;
 #else
 		if (flag && !candidate->isInFrustum)
@@ -2758,9 +3049,6 @@ bool RenderGlobal::updateRenderers(EntityLiving *entityliving, bool flag)
 #endif
 
 	const int_t attemptLimit = std::max(1, (int_t)PLATFORM_RENDERER_UPDATE_CANDIDATES_PER_FRAME);
-	const float movementX = (float)entityliving->motionX;
-	const float movementZ = (float)entityliving->motionZ;
-	const bool hasMovementPriority = movementX * movementX + movementZ * movementZ > 0.0004f;
 	auto distanceRing = [&](WorldRenderer *renderer)
 	{
 		const float dx = std::fabs((float)entityliving->posX - (float)renderer->posXPlus);

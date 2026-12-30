@@ -117,5 +117,6 @@ private:
 
 	GuiButton *selectedButton;
 	int_t keyboardSelectedControlIndex;
+	int_t lastHoveredControlIndex;
 	GuiTextField *focusedTextField;
 };

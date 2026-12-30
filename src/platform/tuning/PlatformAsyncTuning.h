@@ -57,6 +57,18 @@
 // The worker takes the queued column nearest the player's chunk instead of
 // the oldest request.
 #    define PLATFORM_ASYNC_NEAREST_FIRST                  PLATFORM_3DS_ASYNC_NEAREST_FIRST
+#  elif PLATFORM_PSP
+#    define PLATFORM_ASYNC_GENERATION_QUEUE_LIMIT        16
+#    define PLATFORM_ASYNC_GENERATION_REQUESTS_PER_TICK  4
+#    define PLATFORM_ASYNC_GENERATION_PUBLISH_PER_TICK   0
+#    define PLATFORM_ASYNC_GENERATION_THREAD_PRIORITY    44
+#    define PLATFORM_ASYNC_GENERATION_AFFINITY_MASK      0
+#    define PLATFORM_ASYNC_ISOLATED_BIOME_SOURCE         1
+#    define PLATFORM_ASYNC_GENERATION_REQUESTS_PER_FRAME 4
+#    define PLATFORM_ASYNC_GENERATION_PUBLISH_PER_FRAME  2
+#    define PLATFORM_ASYNC_CHUNK_DECODE                  0
+#    define PLATFORM_ASYNC_NEAREST_FIRST                 1
+#    define PLATFORM_ASYNC_GENERATION_WORKERS            1
 #  elif PLATFORM_PC
 // Standard PC async chunk generation: a small worker pool builds
 // terrain/cave/ravine buffers while the game thread publishes. Biome sampling

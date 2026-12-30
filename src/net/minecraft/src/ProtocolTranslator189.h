@@ -26,6 +26,9 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+#include "platform/Mutex.h"
+#endif
 #include <string>
 #include <vector>
 
@@ -387,7 +390,11 @@ struct Session189
 	std::map<int32_t, EntityKind> entityKinds;
 	std::map<int32_t, PendingObject> pendingObjects;
 	std::map<std::string, std::string> playerNames;
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+	PlatformMutex posMutex;
+#else
 	std::mutex posMutex;
+#endif
 	double posX = 0.0;
 	double posY = 0.0;
 	double posZ = 0.0;

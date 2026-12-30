@@ -118,6 +118,102 @@ void pspMePerlinFinish(int submittedToMe, float outContinental[256], float outDe
 /* Pure-C RFC 1950/1951 zlib inflater + ME dispatch (falls back to SC libz on 0). */
 int  pspMeInflateZlibKernel(const uint8_t* src, uint32_t srcLen, uint8_t* dst, uint32_t dstCap, uint32_t* outLen);
 int  pspMeZlibInflate(const uint8_t* src, uint32_t srcLen, uint8_t* dst, uint32_t dstCap, uint32_t* outLen);
+int  pspMeDeflateZlibKernel(const uint8_t* src, uint32_t srcLen, uint8_t* dst, uint32_t dstCap, uint32_t* outLen);
+int  pspMeZlibDeflate(const uint8_t* src, uint32_t srcLen, uint8_t* dst, uint32_t dstCap, uint32_t* outLen);
+
+typedef struct PspMeBreezeJob
+{
+    uint32_t continent[2];
+    uint32_t temperature[2];
+    uint32_t humidity[2];
+    uint32_t height[4];
+    uint32_t column;
+    int32_t  chunkX;
+    int32_t  chunkZ;
+    uint8_t  sandId;
+    uint8_t  sandstoneId;
+    uint8_t  iceId;
+    uint8_t  stoneId;
+    uint8_t  waterId;
+    uint8_t  bedrockId;
+    uint8_t  pad0[6];
+    uint8_t  biomeTop[32];
+    uint8_t  biomeFiller[32];
+} __attribute__((aligned(64))) PspMeBreezeJob;
+
+/* Pure integer Breeze chunk terrain kernel (runs on ME hardware or SC fallback). */
+void pspMeBreezeChunkKernel(const PspMeBreezeJob* job,
+                            uint8_t* outBlocks,
+                            uint8_t* outBiomes,
+                            uint8_t* outColTop);
+
+/* Offload a single DsiBreeze chunk generation to ME (returns 1 on ME success, 0 for SC fallback). */
+int  pspMeBreezeTerrain(const PspMeBreezeJob* job,
+                        uint8_t* outBlocks,
+                        uint8_t* outBiomes,
+                        uint8_t* outColTop);
+
+/* Initial chunk skylight + heightmap computation (runs on ME hardware or exact SC fallback).
+ * Returns 1 if computed (ME or fast SC kernel), 0 only on invalid arguments. */
+int  pspMeInitialSkylight(int32_t numSections,
+                          int32_t scanTop,
+                          const uint8_t* const blockPtrs[16],
+                          uint8_t* const skyPtrs[16],
+                          const uint8_t opacity[256],
+                          int16_t outHeightMap[256],
+                          uint8_t outSectionDirty[16]);
+
+#define PSP_ME_PERLIN3D_MAX_OCTAVES 16
+#define PSP_ME_PERLIN3D_MAX_OUT     8192
+
+typedef struct PspMePerlin3DOctave
+{
+    float baseX, baseY, baseZ;
+    float scaleX, scaleY, scaleZ;
+    float invAmp;
+    float pad;
+} PspMePerlin3DOctave;
+
+/* Multi-octave 2D/3D Perlin noise offload (Overworld/Nether/End terrain & caves).
+ * Returns 1 if computed on ME hardware, 0 if caller should run SC fallback. */
+int  pspMePerlin3D(int32_t sizeX, int32_t sizeY, int32_t sizeZ,
+                   int32_t octaveCount,
+                   const PspMePerlin3DOctave* octaves,
+                   const uint8_t* const* permPtrs,
+                   float* outNoise);
+
+/* Initial Nether chunk block-light flood-fill (runs on ME hardware, reuses s_zlibJob).
+ * Returns bitmask of lit 16x16x16 sections (bits 0..7), or 0xFFFFFFFFu if ME is unavailable/busy. */
+uint32_t pspMeNetherBlockLight(const uint8_t blocks[32768],
+                               const uint8_t opacity[256],
+                               const uint8_t emission[256],
+                               uint32_t darkWord,
+                               uint8_t outLight[32768]);
+
+/* Pure-C MapGenCaves offload reusing s_zlibJob (0 KB extra .bss).
+ * Returns 1 if ME carved caves into blocks[32768], 0 if caller should run SC fallback. */
+int pspMeGenerateCaves(int64_t worldSeed,
+                       int64_t xMul,
+                       int64_t zMul,
+                       int32_t targetChunkX,
+                       int32_t targetChunkZ,
+                       int32_t sourceRange,
+                       int32_t range,
+                       int32_t caveRarity,
+                       const uint8_t topBlocks[256],
+                       uint8_t blocks[32768]);
+
+/* Pure-C MapGenRavine offload reusing s_zlibJob (0 KB extra .bss).
+ * Returns 1 if ME carved ravines into blocks[32768], 0 if caller should run SC fallback. */
+int pspMeGenerateRavines(int64_t worldSeed,
+                         int64_t xMul,
+                         int64_t zMul,
+                         int32_t targetChunkX,
+                         int32_t targetChunkZ,
+                         int32_t sourceRange,
+                         int32_t range,
+                         const uint8_t topBlocks[256],
+                         uint8_t blocks[32768]);
 
 #ifdef __cplusplus
 }

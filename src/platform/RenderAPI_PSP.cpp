@@ -1,5 +1,6 @@
 #include "platform/RenderAPI.h"
 #include "psp/system/PspBootstrap.h"
+#include "psp/system/PspMeshArena.h"
 #include "psp/system/PspMeOffload.h"
 
 #if PLATFORM_PSP
@@ -31,7 +32,7 @@ constexpr std::size_t kTexVramOffset = static_cast<std::size_t>(kFbSize) * 3u; /
 
 // ── GE command + immediate vertex list (768 KB) ──
 // Double-buffered GE command list (each 384 KB, 16-byte aligned).
-alignas(16) static unsigned int s_geList[2][0x18000];
+alignas(16) static unsigned int s_geList[2][0x10000];
 static int s_geListIdx = 0;
 constexpr int kGeListBytes = static_cast<int>(sizeof(s_geList[0]));
 constexpr int kGeListSafetyMargin = 32 * 1024;
@@ -174,12 +175,24 @@ struct VboPoolEntry
 static std::vector<VboPoolEntry> s_vboPool;
 static std::size_t s_vboPoolBytes = 0;
 constexpr std::size_t kVboPoolLimitBytes = 1024u * 1024u;
-constexpr std::size_t kVboPoolMaxEntries = 96;
+constexpr std::size_t kVboPoolMaxEntries = 128;
 
+// Coarse power-of-two / stepped size classes keep newlib heap fragmentation minimal
+// on 32 MB PSP Fat while aligning every VBO to 64-byte D-cache lines for GE DMA.
 static inline std::size_t vboClassBytes(std::size_t n)
 {
-    const std::size_t g = (n <= 65536u) ? 2048u : 8192u;
-    return (n + g - 1u) / g * g;
+    if (n <= 1024u)  return 1024u;
+    if (n <= 2048u)  return 2048u;
+    if (n <= 4096u)  return 4096u;
+    if (n <= 6144u)  return 6144u;
+    if (n <= 8192u)  return 8192u;
+    if (n <= 12288u) return 12288u;
+    if (n <= 16384u) return 16384u;
+    if (n <= 24576u) return 24576u;
+    if (n <= 32768u) return 32768u;
+    if (n <= 49152u) return 49152u;
+    if (n <= 65536u) return 65536u;
+    return (n + 16383u) & ~static_cast<std::size_t>(16383u);
 }
 
 static void vboPoolPurge()
@@ -193,13 +206,20 @@ static void vboPoolPurge()
 static void* vboAlloc(std::size_t byteSize)
 {
     const std::size_t cap = vboClassBytes(byteSize);
+    // Primary path: dedicated 64-byte aligned mesh arena (zero general-heap fragmentation).
+    if (void* arenaPtr = pspMeshArenaAlloc(cap))
+        return arenaPtr;
     int best = -1;
     for (std::size_t i = 0; i < s_vboPool.size(); ++i)
     {
         const std::size_t c = s_vboPool[i].cap;
-        if (c >= cap && c <= cap + cap / 4u + 2048u &&
+        if (c >= cap && c <= cap + cap / 3u + 2048u &&
             (best < 0 || c < s_vboPool[static_cast<std::size_t>(best)].cap))
+        {
             best = static_cast<int>(i);
+            if (c == cap)
+                break; // Exact size-class match
+        }
     }
     if (best >= 0)
     {
@@ -209,11 +229,11 @@ static void* vboAlloc(std::size_t byteSize)
         s_vboPoolBytes -= e.cap;
         return e.ptr;
     }
-    void* p = memalign(16, cap);
+    void* p = memalign(64, cap);
     if (!p && !s_vboPool.empty())
     {
         vboPoolPurge();
-        p = memalign(16, cap);
+        p = memalign(64, cap);
     }
     return p;
 }
@@ -222,8 +242,25 @@ static void vboRecycle(void* ptr, std::size_t byteSize)
 {
     if (!ptr)
         return;
+    // Arena-owned VBOs coalesce immediately with free neighbors inside PspMeshArena.
+    if (pspMeshArenaFree(ptr))
+        return;
     const std::size_t cap = vboClassBytes(byteSize);
-    const std::size_t limitBytes = PspBootstrap::isSlimRam() ? (768u * 1024u) : (256u * 1024u);
+    std::size_t limitBytes = PspBootstrap::isSlimRam() ? (896u * 1024u) : (192u * 1024u);
+    // On 32 MB PSP Fat, dynamically shrink the pool under real heap pressure so we
+    // keep fragmentation low during normal play while never triggering OOM.
+    if (!PspBootstrap::isSlimRam())
+    {
+        const int freeKb = PspBootstrap::freeHeapKb();
+        if (freeKb < 2200)
+        {
+            vboPoolPurge();
+            std::free(ptr);
+            return;
+        }
+        if (freeKb < 3200)
+            limitBytes = 96u * 1024u;
+    }
     if (s_vboPool.size() >= kVboPoolMaxEntries || s_vboPoolBytes + cap > limitBytes)
     {
         std::free(ptr);
@@ -272,6 +309,7 @@ static void drainDeferredFrees()
 // ── Textures (swizzled in EDRAM VRAM with RAM fallback, zero shadow copy) ──
 struct PspTexture
 {
+    static constexpr int kMaxMipLevels = 4; // level 0 + up to 3 mips (256->128->64->32)
     void* data = nullptr;
     std::size_t byteSize = 0;
     int srcW = 0;
@@ -284,8 +322,14 @@ struct PspTexture
     int magFilter = GU_NEAREST;
     int wrapU = GU_REPEAT;
     int wrapV = GU_REPEAT;
+    int mipCount = 0;
+    void* mipData[kMaxMipLevels] = { nullptr, nullptr, nullptr, nullptr };
+    int mipW[kMaxMipLevels] = { 0, 0, 0, 0 };
+    int mipH[kMaxMipLevels] = { 0, 0, 0, 0 };
+    int mipTbw[kMaxMipLevels] = { 0, 0, 0, 0 };
     bool inVram = false;
     bool swizzled = false;
+    bool legacyGraded = false;
     bool inUse = false;
     bool valid = false;
 };
@@ -294,6 +338,10 @@ static std::vector<PspTexture> s_textures;
 static int s_boundTexId = 0;
 static int s_appliedTexId = -1;
 static bool s_appliedTex2D = false;
+static int s_appliedMinFilter = -1;
+static int s_appliedMagFilter = -1;
+static int s_appliedWrapU = -1;
+static int s_appliedWrapV = -1;
 
 static unsigned int pspNextPot(unsigned int v)
 {
@@ -557,6 +605,11 @@ static void applyInitialGuState()
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+    s_appliedMinFilter = GU_NEAREST;
+    s_appliedMagFilter = GU_NEAREST;
+    s_appliedWrapU = GU_REPEAT;
+    s_appliedWrapV = GU_REPEAT;
+    sceGuTexLevelMode(GU_TEXTURE_AUTO, -1.0f);
     sceGuTexScale(1.0f, 1.0f);
     sceGuTexOffset(0.0f, 0.0f);
     sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
@@ -653,13 +706,7 @@ static void reapplyCachedGuState()
 
 static void waitGeIdleAndDrain()
 {
-    const std::uint32_t start = sceKernelGetSystemTimeLow();
-    while (sceGeDrawSync(1) != 0)
-    {
-        if (static_cast<int>(sceKernelGetSystemTimeLow() - start) > 80000)
-            break;
-        sceKernelDelayThread(50);
-    }
+    // Interrupt-driven GE sync avoids 50us polling jitter before VBlank.
     sceGuSync(0, 0);
     drainDeferredFrees();
 }
@@ -754,10 +801,10 @@ static int mapBlendFactor(RenderBlendFactor f, unsigned int& fixVal)
     {
         case RenderBlendFactor::Zero:                fixVal = 0x00000000u; return GU_FIX;
         case RenderBlendFactor::One:                 fixVal = 0xFFFFFFFFu; return GU_FIX;
-        case RenderBlendFactor::SrcColor:            return GU_OTHER_COLOR;
-        case RenderBlendFactor::OneMinusSrcColor:    return GU_ONE_MINUS_OTHER_COLOR;
-        case RenderBlendFactor::DstColor:            return GU_OTHER_COLOR;
-        case RenderBlendFactor::OneMinusDstColor:    return GU_ONE_MINUS_OTHER_COLOR;
+        case RenderBlendFactor::SrcColor:            return GU_SRC_COLOR;
+        case RenderBlendFactor::OneMinusSrcColor:    return GU_ONE_MINUS_SRC_COLOR;
+        case RenderBlendFactor::DstColor:            return GU_SRC_COLOR;
+        case RenderBlendFactor::OneMinusDstColor:    return GU_ONE_MINUS_SRC_COLOR;
         case RenderBlendFactor::SrcAlpha:            return GU_SRC_ALPHA;
         case RenderBlendFactor::OneMinusSrcAlpha:    return GU_ONE_MINUS_SRC_ALPHA;
         case RenderBlendFactor::DstAlpha:            return GU_DST_ALPHA;
@@ -801,10 +848,23 @@ static void applyTextureIfNeeded(bool wantTexture)
         s_appliedTexId = s_boundTexId;
         const PspTexture& t = s_textures[s_boundTexId];
         ++s_pspBindCount;
-        sceGuTexMode(t.psm, 0, 0, t.swizzled ? 1 : 0);
+        sceGuTexMode(t.psm, t.mipCount, 0, t.swizzled ? 1 : 0);
         sceGuTexImage(0, t.potW, t.potH, t.tbw, t.data);
-        sceGuTexFilter(t.minFilter, t.magFilter);
-        sceGuTexWrap(t.wrapU, t.wrapV);
+        for (int lv = 1; lv <= t.mipCount; ++lv)
+            sceGuTexImage(lv, t.mipW[lv], t.mipH[lv], t.mipTbw[lv], t.mipData[lv]);
+        const int wantMin = (t.mipCount > 0) ? GU_NEAREST_MIPMAP_NEAREST : t.minFilter;
+        if (wantMin != s_appliedMinFilter || t.magFilter != s_appliedMagFilter)
+        {
+            s_appliedMinFilter = wantMin;
+            s_appliedMagFilter = t.magFilter;
+            sceGuTexFilter(wantMin, t.magFilter);
+        }
+        if (t.wrapU != s_appliedWrapU || t.wrapV != s_appliedWrapV)
+        {
+            s_appliedWrapU = t.wrapU;
+            s_appliedWrapV = t.wrapV;
+            sceGuTexWrap(t.wrapU, t.wrapV);
+        }
         sceGuTexFlush();
     }
 }
@@ -824,12 +884,24 @@ static void applyMatricesIfNeeded(bool compact16Scale)
         {
             const Mat4f& src = s_mvStack[s_mvTop];
             Mat4f mv;
-            for (int i = 0; i < 12; ++i)
-                mv.m[i] = src.m[i] * 32.0f;
-            mv.m[12] = src.m[12];
-            mv.m[13] = src.m[13];
-            mv.m[14] = src.m[14];
-            mv.m[15] = src.m[15];
+            const float kScale32 = 32.0f;
+            __asm__ volatile(
+                "ulv.q  C000.q,  0(%1)\n"
+                "ulv.q  C010.q, 16(%1)\n"
+                "ulv.q  C020.q, 32(%1)\n"
+                "ulv.q  C030.q, 48(%1)\n"
+                "mtv    %2, S100\n"
+                "vscl.q C000.q, C000.q, S100\n"
+                "vscl.q C010.q, C010.q, S100\n"
+                "vscl.q C020.q, C020.q, S100\n"
+                "usv.q  C000.q,  0(%0)\n"
+                "usv.q  C010.q, 16(%0)\n"
+                "usv.q  C020.q, 32(%0)\n"
+                "usv.q  C030.q, 48(%0)\n"
+                :
+                : "r"(mv.m), "r"(src.m), "r"(kScale32)
+                : "memory"
+            );
             sceGuSetMatrix(GU_MODEL, reinterpret_cast<const ScePspFMatrix4*>(&mv));
             s_modelDirty = false;
             s_modelIsScaled32 = true;
@@ -865,12 +937,61 @@ static void applyMatricesIfNeeded(bool compact16Scale)
     }
 }
 
+static int s_activeTexUnit = 0;
+static bool s_lightmapEnabled = false;
+static bool s_lightmapValid = false;
+static float s_lightmapCoordU = 240.0f;
+static float s_lightmapCoordV = 240.0f;
+static std::uint32_t s_lightmap[256] = {};
+
+static inline std::uint32_t pspApplyLightmapColor(std::uint32_t color, int sky, int block)
+{
+    const std::uint32_t light = s_lightmap[((sky & 15) << 4) | (block & 15)];
+    const unsigned int r = color & 0xFFu;
+    const unsigned int g = (color >> 8) & 0xFFu;
+    const unsigned int b = (color >> 16) & 0xFFu;
+    const unsigned int a = (color >> 24) & 0xFFu;
+    const unsigned int lr = (light >> 16) & 0xFFu;
+    const unsigned int lg = (light >> 8) & 0xFFu;
+    const unsigned int lb = light & 0xFFu;
+    const unsigned int outR = (r * lr + 127u) / 255u;
+    const unsigned int outG = (g * lg + 127u) / 255u;
+    const unsigned int outB = (b * lb + 127u) / 255u;
+    return (a << 24) | (outB << 16) | (outG << 8) | outR;
+}
+
+static inline std::uint32_t pspApplyPackedBrightness(std::uint32_t color, int brightness)
+{
+    if (!s_lightmapValid)
+        return color;
+    const int sky = (brightness >> 20) & 15;
+    const int block = (brightness >> 4) & 15;
+    return pspApplyLightmapColor(color, sky, block);
+}
+
+static inline std::uint32_t pspApplyCurrentLightmap(std::uint32_t color)
+{
+    if (!s_lightmapEnabled || !s_lightmapValid)
+        return color;
+    int block = static_cast<int>(s_lightmapCoordU) >> 4;
+    int sky = static_cast<int>(s_lightmapCoordV) >> 4;
+    if (block < 0) block = 0; else if (block > 15) block = 15;
+    if (sky < 0) sky = 0; else if (sky > 15) sky = 15;
+    return pspApplyLightmapColor(color, sky, block);
+}
+
+static inline std::uint32_t pspEffectiveCurrentColor()
+{
+    return (s_lightmapEnabled && s_lightmapValid) ? pspApplyCurrentLightmap(s_currentColor) : s_currentColor;
+}
+
 static void applyColorIfNeeded(bool hasVertexColor)
 {
     if (!hasVertexColor && s_colorDirtyOnGu)
     {
-        sceGuColor(s_currentColor);
-        sceGuAmbientColor(s_currentColor);
+        const unsigned int effective = pspEffectiveCurrentColor();
+        sceGuColor(effective);
+        sceGuAmbientColor(effective);
         s_colorDirtyOnGu = false;
     }
 }
@@ -1009,15 +1130,31 @@ static inline void writeFloatGeVertex(unsigned char* dst, const unsigned char* s
                                       bool hasTex, int texOffset,
                                       bool hasCol, int colOffset,
                                       bool hasNorm, int normOffset,
-                                      int offCol, int offNorm, int offPos)
+                                      int offCol, int offNorm, int offPos,
+                                      bool hasBright = false, int brightOffset = 0,
+                                      bool applyCurrentLm = false)
 {
     if (hasTex)
     {
         std::memcpy(dst, src + texOffset, 8);
     }
-    if (hasCol)
+    if (hasBright)
     {
-        std::memcpy(dst + offCol, src + colOffset, 4);
+        std::uint32_t col = s_currentColor;
+        if (hasCol)
+            std::memcpy(&col, src + colOffset, 4);
+        int br = 0;
+        std::memcpy(&br, src + brightOffset, 4);
+        col = pspApplyPackedBrightness(col, br);
+        std::memcpy(dst + offCol, &col, 4);
+    }
+    else if (hasCol)
+    {
+        std::uint32_t col = 0;
+        std::memcpy(&col, src + colOffset, 4);
+        if (applyCurrentLm)
+            col = pspApplyCurrentLightmap(col);
+        std::memcpy(dst + offCol, &col, 4);
     }
     if (hasNorm)
     {
@@ -1201,6 +1338,8 @@ void pspGuInit()
     if (s_guInitialized)
         return;
 
+    s_vboPool.reserve(kVboPoolMaxEntries);
+    s_deferredFrees.reserve(128);
     vramInit();
     resetMatrixStacks();
     sceKernelDcacheWritebackInvalidateRange(s_geList, sizeof(s_geList));
@@ -1344,7 +1483,18 @@ void renderEnable(RenderCapability capability)
     switch (capability)
     {
         case RenderCapability::Texture2D:
-            s_tex2DEnabled = true;
+            if (s_activeTexUnit == 1)
+            {
+                if (!s_lightmapEnabled)
+                {
+                    s_lightmapEnabled = true;
+                    s_colorDirtyOnGu = true;
+                }
+            }
+            else
+            {
+                s_tex2DEnabled = true;
+            }
             break;
         case RenderCapability::ColorMaterial:
             sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE);
@@ -1389,7 +1539,18 @@ void renderDisable(RenderCapability capability)
     switch (capability)
     {
         case RenderCapability::Texture2D:
-            s_tex2DEnabled = false;
+            if (s_activeTexUnit == 1)
+            {
+                if (s_lightmapEnabled)
+                {
+                    s_lightmapEnabled = false;
+                    s_colorDirtyOnGu = true;
+                }
+            }
+            else
+            {
+                s_tex2DEnabled = false;
+            }
             break;
         case RenderCapability::ColorMaterial:
             break;
@@ -1529,35 +1690,174 @@ void renderBindTexture(int texture)
     s_boundTexId = texture;
 }
 
-void renderSetActiveTextureUnit(int) {}
+void renderSetActiveTextureUnit(int textureUnit)
+{
+    s_activeTexUnit = (textureUnit == 0x84C1) ? 1 : 0;
+}
 void renderSetClientActiveTextureUnit(int) {}
-void renderSetMultiTextureCoord(int, float, float) {}
-static std::uint32_t s_lightmap[256] = {};
+void renderSetMultiTextureCoord(int textureUnit, float u, float v)
+{
+    if (textureUnit == 0x84C1)
+    {
+        s_lightmapCoordU = u;
+        s_lightmapCoordV = v;
+        if (s_lightmapEnabled)
+            s_colorDirtyOnGu = true;
+    }
+}
 static bool s_legacyGammaEnabled = false;
 static unsigned char s_legacyLut[256];
+static unsigned char s_legacyFwd4[16];
+static unsigned char s_legacyInv4[16];
+static unsigned char s_legacyFwd5[32];
+static unsigned char s_legacyInv5[32];
+static unsigned char s_legacyFwd6[64];
+static unsigned char s_legacyInv6[64];
 static bool s_legacyLutBuilt = false;
 
 static void ensureLegacyLut()
 {
     if (s_legacyLutBuilt)
         return;
-    for (int i = 0; i < 256; ++i)
-    {
-        const float v = std::pow(static_cast<float>(i) / 255.0f, 1.0f / 1.7f) * 255.0f;
-        int iv = static_cast<int>(v + 0.5f);
-        if (iv < 0) iv = 0;
-        if (iv > 255) iv = 255;
-        s_legacyLut[i] = static_cast<unsigned char>(iv);
-    }
+    auto buildLut = [](unsigned char* dst, int maxVal, float exponent) {
+        for (int i = 0; i <= maxVal; ++i)
+        {
+            const float v = std::pow(static_cast<float>(i) / static_cast<float>(maxVal), exponent) * static_cast<float>(maxVal);
+            int iv = static_cast<int>(v + 0.5f);
+            if (iv < 0) iv = 0;
+            if (iv > maxVal) iv = maxVal;
+            dst[i] = static_cast<unsigned char>(iv);
+        }
+    };
+    buildLut(s_legacyLut, 255, 1.0f / 1.7f);
+    buildLut(s_legacyFwd4, 15, 1.0f / 1.7f);
+    buildLut(s_legacyInv4, 15, 1.7f);
+    buildLut(s_legacyFwd5, 31, 1.0f / 1.7f);
+    buildLut(s_legacyInv5, 31, 1.7f);
+    buildLut(s_legacyFwd6, 63, 1.0f / 1.7f);
+    buildLut(s_legacyInv6, 63, 1.7f);
     s_legacyLutBuilt = true;
+}
+
+static inline unsigned short packTexel16World(int psm, const unsigned char* p)
+{
+    if (s_legacyGammaEnabled && s_legacyLutBuilt)
+    {
+        unsigned char graded[4] = { s_legacyLut[p[0]], s_legacyLut[p[1]], s_legacyLut[p[2]], p[3] };
+        return packTexel16(psm, graded);
+    }
+    return packTexel16(psm, p);
+}
+
+static void pspDownsample2x2AlphaWeighted(const unsigned char* src, int srcW, int srcH, unsigned char* dst)
+{
+    const int dstW = srcW >> 1;
+    const int dstH = srcH >> 1;
+    for (int y = 0; y < dstH; ++y)
+    {
+        const int sy0 = y << 1;
+        const int sy1 = sy0 + 1;
+        for (int x = 0; x < dstW; ++x)
+        {
+            const int sx0 = x << 1;
+            const int sx1 = sx0 + 1;
+            const unsigned char* p00 = src + (static_cast<std::size_t>(sy0) * srcW + sx0) * 4u;
+            const unsigned char* p10 = src + (static_cast<std::size_t>(sy0) * srcW + sx1) * 4u;
+            const unsigned char* p01 = src + (static_cast<std::size_t>(sy1) * srcW + sx0) * 4u;
+            const unsigned char* p11 = src + (static_cast<std::size_t>(sy1) * srcW + sx1) * 4u;
+            const unsigned int aSum = static_cast<unsigned int>(p00[3]) + p10[3] + p01[3] + p11[3];
+            unsigned char* out = dst + (static_cast<std::size_t>(y) * dstW + x) * 4u;
+            if (aSum == 0u)
+            {
+                out[0] = out[1] = out[2] = out[3] = 0;
+            }
+            else
+            {
+                const unsigned int rSum = p00[0] * p00[3] + p10[0] * p10[3] + p01[0] * p01[3] + p11[0] * p11[3];
+                const unsigned int gSum = p00[1] * p00[3] + p10[1] * p10[3] + p01[1] * p01[3] + p11[1] * p11[3];
+                const unsigned int bSum = p00[2] * p00[3] + p10[2] * p10[3] + p01[2] * p01[3] + p11[2] * p11[3];
+                out[0] = static_cast<unsigned char>((rSum + (aSum >> 1)) / aSum);
+                out[1] = static_cast<unsigned char>((gSum + (aSum >> 1)) / aSum);
+                out[2] = static_cast<unsigned char>((bSum + (aSum >> 1)) / aSum);
+                out[3] = static_cast<unsigned char>((aSum + 2u) >> 2);
+            }
+        }
+    }
+}
+
+static void regradeAllPspTextures(bool enabled)
+{
+    ensureLegacyLut();
+    const unsigned char* lut4 = enabled ? s_legacyFwd4 : s_legacyInv4;
+    const unsigned char* lut5 = enabled ? s_legacyFwd5 : s_legacyInv5;
+    const unsigned char* lut6 = enabled ? s_legacyFwd6 : s_legacyInv6;
+
+    for (std::size_t i = 1; i < s_textures.size(); ++i)
+    {
+        PspTexture& t = s_textures[i];
+        if (!t.inUse || !t.valid || !t.data || t.byteSize < 2 || t.legacyGraded == enabled)
+            continue;
+        unsigned short* px = static_cast<unsigned short*>(t.inVram ? uncachedPtr(t.data) : t.data);
+        const std::size_t count = t.byteSize >> 1;
+        if (t.psm == GU_PSM_8888)
+        {
+            t.legacyGraded = enabled;
+            continue;
+        }
+        if (t.psm == GU_PSM_5650)
+        {
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                const unsigned short c = px[k];
+                px[k] = static_cast<unsigned short>(
+                    lut5[c & 31u] |
+                    (static_cast<unsigned short>(lut6[(c >> 5) & 63u]) << 5) |
+                    (static_cast<unsigned short>(lut5[(c >> 11) & 31u]) << 11));
+            }
+        }
+        else if (t.psm == GU_PSM_5551)
+        {
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                const unsigned short c = px[k];
+                px[k] = static_cast<unsigned short>(
+                    lut5[c & 31u] |
+                    (static_cast<unsigned short>(lut5[(c >> 5) & 31u]) << 5) |
+                    (static_cast<unsigned short>(lut5[(c >> 10) & 31u]) << 10) |
+                    (c & 0x8000u));
+            }
+        }
+        else
+        {
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                const unsigned short c = px[k];
+                px[k] = static_cast<unsigned short>(
+                    lut4[c & 15u] |
+                    (static_cast<unsigned short>(lut4[(c >> 4) & 15u]) << 4) |
+                    (static_cast<unsigned short>(lut4[(c >> 8) & 15u]) << 8) |
+                    (c & 0xF000u));
+            }
+        }
+        t.legacyGraded = enabled;
+        if (!t.inVram)
+            sceKernelDcacheWritebackRange(t.data, static_cast<unsigned int>(t.byteSize));
+    }
+    s_appliedTexId = -1;
 }
 
 void renderSetLightmapColors(const std::uint32_t* colors, int count)
 {
     if (!colors || count <= 0)
+    {
+        s_lightmapValid = false;
         return;
+    }
     const int n = std::min(count, 256);
     std::memcpy(s_lightmap, colors, static_cast<std::size_t>(n) * sizeof(std::uint32_t));
+    s_lightmapValid = (count >= 256);
+    if (s_lightmapEnabled)
+        s_colorDirtyOnGu = true;
 }
 
 void renderColor4f(float r, float g, float b, float a)
@@ -1580,8 +1880,9 @@ void renderColor4f(float r, float g, float b, float a)
         return;
     }
     ensureListActive();
-    sceGuColor(c);
-    sceGuAmbientColor(c);
+    const unsigned int effective = pspEffectiveCurrentColor();
+    sceGuColor(effective);
+    sceGuAmbientColor(effective);
     s_colorDirtyOnGu = false;
 }
 
@@ -1673,13 +1974,15 @@ void renderTextureImageRgba(int level, int width, int height, const void* pixels
         }
         if (!hasAlpha) psm = GU_PSM_5650;
         else if (!hasPartialAlpha) psm = GU_PSM_5551;
+        else if (width <= 64 && height <= 64) psm = GU_PSM_8888;
         else psm = GU_PSM_4444;
     }
     const int potW = static_cast<int>(pspNextPot(static_cast<unsigned int>(width)));
     const int potH = static_cast<int>(pspNextPot(static_cast<unsigned int>(height)));
     const int tbw = (potW < 8) ? 8 : potW;
-    const std::size_t byteSize = static_cast<std::size_t>(tbw) * static_cast<std::size_t>(potH) * 2u;
-    const bool swizzled = (tbw >= 8 && potH >= 8);
+    const std::size_t bytesPerTexel = (psm == GU_PSM_8888) ? 4u : 2u;
+    std::size_t byteSize = static_cast<std::size_t>(tbw) * static_cast<std::size_t>(potH) * bytesPerTexel;
+    const bool swizzled = (psm != GU_PSM_8888) && (tbw >= 8 && potH >= 8);
 
     // Replace existing allocation if dimensions/storage changed
     if (t.data)
@@ -1692,12 +1995,38 @@ void renderTextureImageRgba(int level, int width, int height, const void* pixels
         }
     }
 
+    // Generate 3 hardware mip levels for 256x256 square atlases (terrain.png)
+    const int mipCount = (pixels != nullptr && potW == 256 && potH == 256 && width == 256 && height == 256 && swizzled) ? 3 : 0;
+    std::size_t mipOffsets[PspTexture::kMaxMipLevels] = { 0, 0, 0, 0 };
+    int mipW[PspTexture::kMaxMipLevels] = { potW, 0, 0, 0 };
+    int mipH[PspTexture::kMaxMipLevels] = { potH, 0, 0, 0 };
+    int mipTbw[PspTexture::kMaxMipLevels] = { tbw, 0, 0, 0 };
+    std::size_t totalByteSize = byteSize;
+    if (mipCount > 0)
+    {
+        for (int lv = 1; lv <= mipCount; ++lv)
+        {
+            totalByteSize = (totalByteSize + 15u) & ~static_cast<std::size_t>(15u);
+            mipOffsets[lv] = totalByteSize;
+            mipW[lv] = potW >> lv;
+            mipH[lv] = potH >> lv;
+            mipTbw[lv] = (mipW[lv] < 8) ? 8 : mipW[lv];
+            totalByteSize += static_cast<std::size_t>(mipTbw[lv]) * static_cast<std::size_t>(mipH[lv]) * 2u;
+        }
+    }
+    if (t.data && t.byteSize != totalByteSize)
+    {
+        scheduleFree(t.data, t.inVram);
+        t.data = nullptr;
+        t.inVram = false;
+    }
+    byteSize = totalByteSize;
+
     if (!t.data)
     {
-        // Keep large UI sheets (> 128 KB, e.g. 565x434 creative.png -> 1024x512)
-        // in Main RAM so world atlases (terrain.png, items.png, gui.png) stay in
-        // VRAM and free VRAM never drops to 1 KB when opening menus.
-        void* p = (byteSize <= 128u * 1024u) ? vramAlloc(byteSize) : nullptr;
+        // Keep large UI sheets (> 192 KB) in Main RAM so world atlases (including
+        // mipmapped 256x256 terrain.png ~170 KB) stay in fast EDRAM VRAM.
+        void* p = (byteSize <= 192u * 1024u) ? vramAlloc(byteSize) : nullptr;
         if (p)
         {
             t.data = p;
@@ -1721,7 +2050,24 @@ void renderTextureImageRgba(int level, int width, int height, const void* pixels
     t.tbw = tbw;
     t.psm = psm;
     t.swizzled = swizzled;
+    t.mipCount = mipCount;
+    for (int lv = 0; lv < PspTexture::kMaxMipLevels; ++lv)
+    {
+        if (lv <= mipCount)
+        {
+            t.mipData[lv] = static_cast<unsigned char*>(t.data) + mipOffsets[lv];
+            t.mipW[lv] = mipW[lv];
+            t.mipH[lv] = mipH[lv];
+            t.mipTbw[lv] = mipTbw[lv];
+        }
+        else
+        {
+            t.mipData[lv] = nullptr;
+            t.mipW[lv] = t.mipH[lv] = t.mipTbw[lv] = 0;
+        }
+    }
     t.valid = true;
+    t.legacyGraded = s_legacyGammaEnabled;
 
     unsigned char* dst = static_cast<unsigned char*>(t.inVram ? uncachedPtr(t.data) : t.data);
     const unsigned char* src = static_cast<const unsigned char*>(pixels);
@@ -1730,13 +2076,55 @@ void renderTextureImageRgba(int level, int width, int height, const void* pixels
     {
         std::memset(dst, 0, byteSize);
     }
+    else if (psm == GU_PSM_8888)
+    {
+        unsigned int* dst32 = reinterpret_cast<unsigned int*>(dst);
+        for (int y = 0; y < potH; ++y)
+        {
+            const int sy = (potH == height) ? y : std::min(height - 1, (y * height) / potH);
+            const unsigned char* srcRow = src + static_cast<std::size_t>(sy) * width * 4u;
+            for (int x = 0; x < potW; ++x)
+            {
+                const int sx = (potW == width) ? x : std::min(width - 1, (x * width) / potW);
+                const unsigned char* p = srcRow + static_cast<std::size_t>(sx) * 4u;
+                dst32[static_cast<std::size_t>(y) * static_cast<std::size_t>(tbw) + static_cast<std::size_t>(x)] =
+                    static_cast<unsigned int>(p[0]) |
+                    (static_cast<unsigned int>(p[1]) << 8) |
+                    (static_cast<unsigned int>(p[2]) << 16) |
+                    (static_cast<unsigned int>(p[3]) << 24);
+            }
+        }
+    }
     else if (potW == width && potH == height)
     {
         for (int y = 0; y < potH; ++y)
         {
             const unsigned char* srcRow = src + static_cast<std::size_t>(y) * width * 4u;
             for (int x = 0; x < potW; ++x)
-                writeTexel16(dst, x, y, tbw, swizzled, packTexel16(psm, srcRow + static_cast<std::size_t>(x) * 4u));
+                writeTexel16(dst, x, y, tbw, swizzled, packTexel16World(psm, srcRow + static_cast<std::size_t>(x) * 4u));
+        }
+        if (mipCount > 0)
+        {
+            std::vector<unsigned char> prevBuf, curBuf;
+            const unsigned char* prevPtr = src;
+            int prevW = potW, prevH = potH;
+            for (int lv = 1; lv <= mipCount; ++lv)
+            {
+                const int curW = mipW[lv], curH = mipH[lv];
+                curBuf.resize(static_cast<std::size_t>(curW) * static_cast<std::size_t>(curH) * 4u);
+                pspDownsample2x2AlphaWeighted(prevPtr, prevW, prevH, curBuf.data());
+                unsigned char* mipDst = dst + mipOffsets[lv];
+                for (int y = 0; y < curH; ++y)
+                {
+                    const unsigned char* row = curBuf.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(curW) * 4u;
+                    for (int x = 0; x < curW; ++x)
+                        writeTexel16(mipDst, x, y, mipTbw[lv], swizzled, packTexel16World(psm, row + static_cast<std::size_t>(x) * 4u));
+                }
+                prevBuf.swap(curBuf);
+                prevPtr = prevBuf.data();
+                prevW = curW;
+                prevH = curH;
+            }
         }
     }
     else
@@ -1750,7 +2138,7 @@ void renderTextureImageRgba(int level, int width, int height, const void* pixels
             {
                 int sx = (x * width) / potW;
                 if (sx >= width) sx = width - 1;
-                writeTexel16(dst, x, y, tbw, swizzled, packTexel16(psm, srcRow + static_cast<std::size_t>(sx) * 4u));
+                writeTexel16(dst, x, y, tbw, swizzled, packTexel16World(psm, srcRow + static_cast<std::size_t>(sx) * 4u));
             }
         }
     }
@@ -1794,7 +2182,7 @@ void renderTextureSubImageRgba(int level, int x, int y, int width, int height, c
                 if (dx < 0 || dx >= t.potW) continue;
                 const int sx = (rx * width) / nw;
                 const unsigned char* p = src + (static_cast<std::size_t>(sy) * width + sx) * 4u;
-                writeTexel16(dst, dx, dy, t.tbw, t.swizzled, packTexel16(t.psm, p));
+                writeTexel16(dst, dx, dy, t.tbw, t.swizzled, packTexel16World(t.psm, p));
             }
         }
     }
@@ -2231,11 +2619,28 @@ void renderTranslate(float x, float y, float z)
         s_pspLists[s_pspCurrentRecordingList].commands.push_back(cmd);
         return;
     }
+    if (x == 0.0f && y == 0.0f && z == 0.0f)
+        return;
     Mat4f& cur = activeMatrix();
-    cur.m[12] += cur.m[0] * x + cur.m[4] * y + cur.m[8]  * z;
-    cur.m[13] += cur.m[1] * x + cur.m[5] * y + cur.m[9]  * z;
-    cur.m[14] += cur.m[2] * x + cur.m[6] * y + cur.m[10] * z;
-    cur.m[15] += cur.m[3] * x + cur.m[7] * y + cur.m[11] * z;
+    __asm__ volatile(
+        "ulv.q  C000.q,  0(%0)\n"
+        "ulv.q  C010.q, 16(%0)\n"
+        "ulv.q  C020.q, 32(%0)\n"
+        "ulv.q  C030.q, 48(%0)\n"
+        "mtv    %1, S100\n"
+        "mtv    %2, S101\n"
+        "mtv    %3, S102\n"
+        "vscl.q C110.q, C000.q, S100\n"
+        "vscl.q C120.q, C010.q, S101\n"
+        "vscl.q C130.q, C020.q, S102\n"
+        "vadd.q C030.q, C030.q, C110.q\n"
+        "vadd.q C030.q, C030.q, C120.q\n"
+        "vadd.q C030.q, C030.q, C130.q\n"
+        "usv.q  C030.q, 48(%0)\n"
+        :
+        : "r"(cur.m), "r"(x), "r"(y), "r"(z)
+        : "memory"
+    );
     markActiveMatrixDirty();
 }
 
@@ -2249,19 +2654,86 @@ void renderRotate(float angle, float x, float y, float z)
         s_pspLists[s_pspCurrentRecordingList].commands.push_back(cmd);
         return;
     }
+    if (angle == 0.0f)
+        return;
+    const float rad = angle * 0.017453292519943295f;
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    Mat4f& cur = activeMatrix();
+    // VFPU fast paths for pure cardinal axis rotations (99% of Minecraft calls).
+    if (y == 0.0f && z == 0.0f && x != 0.0f)
+    {
+        const float ss = (x > 0.0f) ? s : -s;
+        __asm__ volatile(
+            "ulv.q  C010.q, 16(%0)\n"
+            "ulv.q  C020.q, 32(%0)\n"
+            "mtv    %1, S100\n"
+            "mtv    %2, S101\n"
+            "vscl.q C110.q, C010.q, S100\n"
+            "vscl.q C120.q, C020.q, S101\n"
+            "vadd.q C110.q, C110.q, C120.q\n"
+            "vscl.q C120.q, C020.q, S100\n"
+            "vscl.q C130.q, C010.q, S101\n"
+            "vsub.q C120.q, C120.q, C130.q\n"
+            "usv.q  C110.q, 16(%0)\n"
+            "usv.q  C120.q, 32(%0)\n"
+            : : "r"(cur.m), "r"(c), "r"(ss) : "memory"
+        );
+        markActiveMatrixDirty();
+        return;
+    }
+    if (x == 0.0f && z == 0.0f && y != 0.0f)
+    {
+        const float ss = (y > 0.0f) ? s : -s;
+        __asm__ volatile(
+            "ulv.q  C000.q,  0(%0)\n"
+            "ulv.q  C020.q, 32(%0)\n"
+            "mtv    %1, S100\n"
+            "mtv    %2, S101\n"
+            "vscl.q C110.q, C000.q, S100\n"
+            "vscl.q C120.q, C020.q, S101\n"
+            "vsub.q C110.q, C110.q, C120.q\n"
+            "vscl.q C120.q, C020.q, S100\n"
+            "vscl.q C130.q, C000.q, S101\n"
+            "vadd.q C120.q, C120.q, C130.q\n"
+            "usv.q  C110.q,  0(%0)\n"
+            "usv.q  C120.q, 32(%0)\n"
+            : : "r"(cur.m), "r"(c), "r"(ss) : "memory"
+        );
+        markActiveMatrixDirty();
+        return;
+    }
+    if (x == 0.0f && y == 0.0f && z != 0.0f)
+    {
+        const float ss = (z > 0.0f) ? s : -s;
+        __asm__ volatile(
+            "ulv.q  C000.q,  0(%0)\n"
+            "ulv.q  C010.q, 16(%0)\n"
+            "mtv    %1, S100\n"
+            "mtv    %2, S101\n"
+            "vscl.q C110.q, C000.q, S100\n"
+            "vscl.q C120.q, C010.q, S101\n"
+            "vadd.q C110.q, C110.q, C120.q\n"
+            "vscl.q C120.q, C010.q, S100\n"
+            "vscl.q C130.q, C000.q, S101\n"
+            "vsub.q C120.q, C120.q, C130.q\n"
+            "usv.q  C110.q,  0(%0)\n"
+            "usv.q  C120.q, 16(%0)\n"
+            : : "r"(cur.m), "r"(c), "r"(ss) : "memory"
+        );
+        markActiveMatrixDirty();
+        return;
+    }
     const float len = std::sqrt(x * x + y * y + z * z);
     if (len < 1e-6f)
         return;
     x /= len; y /= len; z /= len;
-    const float rad = angle * 0.017453292519943295f;
-    const float c = std::cos(rad);
-    const float s = std::sin(rad);
     const float t = 1.0f - c;
     Mat4f r = matIdentity();
     r.m[0]  = x * x * t + c;     r.m[4] = x * y * t - z * s; r.m[8]  = x * z * t + y * s;
     r.m[1]  = y * x * t + z * s; r.m[5] = y * y * t + c;     r.m[9]  = y * z * t - x * s;
     r.m[2]  = x * z * t - y * s; r.m[6] = y * z * t + x * s; r.m[10] = z * z * t + c;
-    activeMatrix() = matMul(activeMatrix(), r);
+    cur = matMul(cur, r);
     markActiveMatrixDirty();
 }
 
@@ -2275,10 +2747,26 @@ void renderScale(float x, float y, float z)
         s_pspLists[s_pspCurrentRecordingList].commands.push_back(cmd);
         return;
     }
+    if (x == 1.0f && y == 1.0f && z == 1.0f)
+        return;
     Mat4f& cur = activeMatrix();
-    cur.m[0]  *= x; cur.m[1]  *= x; cur.m[2]  *= x; cur.m[3]  *= x;
-    cur.m[4]  *= y; cur.m[5]  *= y; cur.m[6]  *= y; cur.m[7]  *= y;
-    cur.m[8]  *= z; cur.m[9]  *= z; cur.m[10] *= z; cur.m[11] *= z;
+    __asm__ volatile(
+        "ulv.q  C000.q,  0(%0)\n"
+        "ulv.q  C010.q, 16(%0)\n"
+        "ulv.q  C020.q, 32(%0)\n"
+        "mtv    %1, S100\n"
+        "mtv    %2, S101\n"
+        "mtv    %3, S102\n"
+        "vscl.q C000.q, C000.q, S100\n"
+        "vscl.q C010.q, C010.q, S101\n"
+        "vscl.q C020.q, C020.q, S102\n"
+        "usv.q  C000.q,  0(%0)\n"
+        "usv.q  C010.q, 16(%0)\n"
+        "usv.q  C020.q, 32(%0)\n"
+        :
+        : "r"(cur.m), "r"(x), "r"(y), "r"(z)
+        : "memory"
+    );
     markActiveMatrixDirty();
 }
 
@@ -2289,6 +2777,27 @@ void renderScaleDouble(double x, double y, double z)
 
 void renderFrustum(double left, double right, double bottom, double top, double nearValue, double farValue)
 {
+    struct FrustumCacheEntry
+    {
+        bool valid = false;
+        double l = 0.0, r = 0.0, b = 0.0, t = 0.0, n = 0.0, fa = 0.0;
+        Mat4f mat{};
+    };
+    static FrustumCacheEntry s_cache[2];
+    static int s_cacheSlot = 0;
+
+    for (int i = 0; i < 2; ++i)
+    {
+        const FrustumCacheEntry& e = s_cache[i];
+        if (e.valid && e.l == left && e.r == right && e.b == bottom &&
+            e.t == top && e.n == nearValue && e.fa == farValue)
+        {
+            activeMatrix() = matMul(activeMatrix(), e.mat);
+            markActiveMatrixDirty();
+            return;
+        }
+    }
+
     const float l = static_cast<float>(left);
     const float r = static_cast<float>(right);
     const float b = static_cast<float>(bottom);
@@ -2308,6 +2817,8 @@ void renderFrustum(double left, double right, double bottom, double top, double 
     f.m[10] = -(fa + n) / fn;
     f.m[11] = -1.0f;
     f.m[14] = (-2.0f * fa * n) / fn;
+    s_cache[s_cacheSlot] = { true, left, right, bottom, top, nearValue, farValue, f };
+    s_cacheSlot ^= 1;
     activeMatrix() = matMul(activeMatrix(), f);
     markActiveMatrixDirty();
 }
@@ -2348,7 +2859,10 @@ unsigned int renderOcclusionQueryResult(int) { return 1u; }
 void renderSetLegacyPresentationGamma(bool enabled)
 {
     ensureLegacyLut();
+    const bool changed = (s_legacyGammaEnabled != enabled);
     s_legacyGammaEnabled = enabled;
+    if (changed)
+        regradeAllPspTextures(enabled);
 }
 
 void renderPspSetScissor(int x, int y, int width, int height)
@@ -2450,12 +2964,25 @@ void* renderPspSuspendGuForDialog()
     }
 
     // Switch framebuffer temporarily to 32-bit GU_PSM_8888 required by real PSP XMB dialogs.
+    // Blank display and clear both 32-bit buffers before showing so no 16-bit/texture garbage flashes.
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_FALSE);
     sceGuStart(GU_DIRECT, geListUncached());
     sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(0), kBufW);
     sceGuDispBuffer(kScreenW, kScreenH, reinterpret_cast<void*>(static_cast<std::uintptr_t>(kBufW * kScreenH * 4)), kBufW);
     sceGuDepthBuffer(reinterpret_cast<void*>(static_cast<std::uintptr_t>(kBufW * kScreenH * 8)), kBufW);
+    sceGuClearColor(0xFF101010u);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
     sceGuFinish();
     sceGuSync(0, 0);
+    sceGuSwapBuffers();
+    sceGuStart(GU_DIRECT, geListUncached());
+    sceGuClearColor(0xFF101010u);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_TRUE);
     return geListUncached();
 }
 
@@ -2465,6 +2992,8 @@ void renderPspResumeGuAfterDialog()
         return;
     sceGuSync(0, 0);
 
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_FALSE);
     // Restore EDRAM texture slice from RAM backup before resuming 16-bit rendering.
     if (s_dialogVramBackup != nullptr && s_dialogVramBackupBytes > 0 && s_edramBase != 0)
     {
@@ -2481,8 +3010,24 @@ void renderPspResumeGuAfterDialog()
         s_listActive = true;
     }
     applyInitialGuState();
+    sceGuClearColor(0xFF000000u);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceGuSwapBuffers();
+    sceGuStart(GU_DIRECT, geListUncached());
+    sceGuClearColor(0xFF000000u);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuFinish();
+    sceGuSync(0, 0);
     sceGuTexFlush();
     s_appliedTexId = -1;
+    s_appliedMinFilter = s_appliedMagFilter = -1;
+    s_appliedWrapU = s_appliedWrapV = -1;
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_TRUE);
+    sceGuStart(GU_DIRECT, geListUncached());
+    s_listActive = true;
     s_blendSrc = s_blendDst = -1;
     s_depthFunc = s_alphaFunc = -1;
     s_alphaRef = -1;
@@ -2507,6 +3052,9 @@ bool renderCaptureInterleaved(const RenderInterleavedMesh& mesh, RenderCapturedM
     const bool compact24 = (!mesh.hasNormals && !mesh.positionShort && mesh.stride == 32 &&
                             (!mesh.hasTexture || mesh.texCoordOffset == 12) &&
                             (!mesh.hasColor || mesh.colorOffset == 20));
+    const bool bakeCompactBrightness = compact24 && mesh.hasBrightness && s_lightmapValid;
+    const bool targetHasColor = mesh.hasColor || bakeCompactBrightness;
+    const int targetColorOffset = targetHasColor ? (mesh.hasColor ? mesh.colorOffset : 20) : 0;
     const int targetStride = compact24 ? 24 : mesh.stride;
     const bool targetHasBrightness = compact24 ? false : mesh.hasBrightness;
     const int targetBrightnessOffset = compact24 ? 0 : mesh.brightnessOffset;
@@ -2514,7 +3062,7 @@ bool renderCaptureInterleaved(const RenderInterleavedMesh& mesh, RenderCapturedM
     if (!out.empty() && (out.stride != targetStride || out.primitive != mesh.primitive ||
         out.positionShort != mesh.positionShort ||
         out.hasTexture != mesh.hasTexture || (mesh.hasTexture && out.texCoordOffset != mesh.texCoordOffset) ||
-        out.hasColor != mesh.hasColor || (mesh.hasColor && out.colorOffset != mesh.colorOffset) ||
+        out.hasColor != targetHasColor || (targetHasColor && out.colorOffset != targetColorOffset) ||
         out.hasNormals != mesh.hasNormals || (mesh.hasNormals && out.normalOffset != mesh.normalOffset) ||
         out.hasBrightness != targetHasBrightness || (targetHasBrightness && out.brightnessOffset != targetBrightnessOffset)))
         return false;
@@ -2526,8 +3074,8 @@ bool renderCaptureInterleaved(const RenderInterleavedMesh& mesh, RenderCapturedM
         out.positionShort = mesh.positionShort;
         out.hasTexture = mesh.hasTexture;
         out.texCoordOffset = mesh.texCoordOffset;
-        out.hasColor = mesh.hasColor;
-        out.colorOffset = mesh.colorOffset;
+        out.hasColor = targetHasColor;
+        out.colorOffset = targetColorOffset;
         out.hasNormals = mesh.hasNormals;
         out.normalOffset = mesh.normalOffset;
         out.hasBrightness = targetHasBrightness;
@@ -2544,7 +3092,18 @@ bool renderCaptureInterleaved(const RenderInterleavedMesh& mesh, RenderCapturedM
         for (int i = 0; i < mesh.count; ++i)
         {
             dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-            dst[3] = src[3]; dst[4] = src[4]; dst[5] = src[5];
+            dst[3] = src[3]; dst[4] = src[4];
+            if (bakeCompactBrightness)
+            {
+                const std::uint32_t baseCol = mesh.hasColor
+                    ? static_cast<std::uint32_t>(src[5])
+                    : 0xFFFFFFFFu;
+                dst[5] = static_cast<std::int32_t>(pspApplyPackedBrightness(baseCol, src[7]));
+            }
+            else
+            {
+                dst[5] = src[5];
+            }
             src += 8;
             dst += 6;
         }
@@ -2573,6 +3132,38 @@ void renderReleaseCapturedVbo(RenderCapturedMesh& mesh)
                 scheduleFreeVbo(s_staticVbos[id].data, s_staticVbos[id].byteSize);
             s_staticVbos[id] = PspStaticVbo{};
         }
+    }
+}
+
+
+// Inset single-tile UVs by 0.125 texel (16 units in 0..32768) toward triangle
+// center to eliminate distant hairline seams / neighbor-tile bleed on PSP GE
+// and PPSSPP upscaling while keeping textures crisp up close.
+static inline void pspInsetTriangleCompactUv(CompactTerrainVertex* tri)
+{
+    int uMin = tri[0].u, uMax = tri[0].u;
+    int vMin = tri[0].v, vMax = tri[0].v;
+    for (int k = 1; k < 3; ++k)
+    {
+        if (tri[k].u < uMin) uMin = tri[k].u;
+        if (tri[k].u > uMax) uMax = tri[k].u;
+        if (tri[k].v < vMin) vMin = tri[k].v;
+        if (tri[k].v > vMax) vMax = tri[k].v;
+    }
+    constexpr int kInset = 16;
+    if (uMax - uMin > kInset * 4 && uMax - uMin <= 2048)
+    {
+        const int uMid = (uMin + uMax) >> 1;
+        for (int k = 0; k < 3; ++k)
+            tri[k].u = static_cast<std::uint16_t>(
+                tri[k].u < uMid ? tri[k].u + kInset : (tri[k].u > uMid ? tri[k].u - kInset : tri[k].u));
+    }
+    if (vMax - vMin > kInset * 4 && vMax - vMin <= 2048)
+    {
+        const int vMid = (vMin + vMax) >> 1;
+        for (int k = 0; k < 3; ++k)
+            tri[k].v = static_cast<std::uint16_t>(
+                tri[k].v < vMid ? tri[k].v + kInset : (tri[k].v > vMid ? tri[k].v - kInset : tri[k].v));
     }
 }
 
@@ -2657,6 +3248,8 @@ void renderUploadCapturedVbo(RenderCapturedMesh& mesh)
             dst[i].y = static_cast<std::int16_t>(sy >= 0.0f ? sy + 0.5f : sy - 0.5f);
             dst[i].z = static_cast<std::int16_t>(sz >= 0.0f ? sz + 0.5f : sz - 0.5f);
         }
+        for (int i = 0; i + 2 < mesh.vertexCount; i += 3)
+            pspInsetTriangleCompactUv(dst + i);
         sceKernelDcacheWritebackRange(dst, static_cast<unsigned int>(byteSize));
 
         const unsigned int id = allocStaticVboSlot();
@@ -2750,6 +3343,122 @@ void renderUploadCapturedVbo(RenderCapturedMesh& mesh)
     std::vector<std::int32_t>().swap(mesh.raw);
 }
 
+bool renderUploadPspBucketsCompact16(const RenderCapturedMesh& src,
+                                     const std::uint8_t* primBuckets,
+                                     int primTotal,
+                                     const int bucketFirst[7],
+                                     RenderCapturedMesh& outMesh)
+{
+    if (primTotal <= 0 || !primBuckets || src.empty() ||
+        src.primitive != RenderPrimitive::Triangles ||
+        src.positionShort || src.hasNormals ||
+        !src.hasTexture || !src.hasColor || src.stride <= 0 ||
+        src.vertexCount != primTotal * 3)
+        return false;
+
+    const int totalVerts = primTotal * 3;
+    const std::size_t byteSize = static_cast<std::size_t>(totalVerts) * sizeof(CompactTerrainVertex);
+    CompactTerrainVertex* dst = static_cast<CompactTerrainVertex*>(vboAlloc(byteSize));
+    if (!dst)
+        return false;
+
+    const unsigned char* srcBase = reinterpret_cast<const unsigned char*>(src.raw.data());
+    int writeVert[7];
+    for (int b = 0; b < 7; ++b)
+        writeVert[b] = bucketFirst[b];
+
+    const bool applyLegacy = (s_legacyGammaEnabled && s_legacyLutBuilt);
+    const int texOff = src.texCoordOffset;
+    const int colOff = src.colorOffset;
+    const int posOff = src.positionOffset;
+    const std::size_t srcStride = static_cast<std::size_t>(src.stride);
+
+    for (int p = 0; p < primTotal; ++p)
+    {
+        const int b = primBuckets[p];
+        if (b < 0 || b >= 7 || writeVert[b] + 3 > totalVerts)
+        {
+            vboRecycle(dst, byteSize);
+            return false;
+        }
+        CompactTerrainVertex* triDst = dst + writeVert[b];
+        writeVert[b] += 3;
+        const int baseVert = p * 3;
+        for (int k = 0; k < 3; ++k)
+        {
+            const unsigned char* v = srcBase + static_cast<std::size_t>(baseVert + k) * srcStride;
+            unsigned int abgr = 0;
+            std::memcpy(&abgr, v + colOff, 4);
+            if ((abgr >> 24) != 0xFFu)
+            {
+                vboRecycle(dst, byteSize);
+                return false;
+            }
+            const float* uv = reinterpret_cast<const float*>(v + texOff);
+            if (!(uv[0] >= 0.0f && uv[0] <= 1.0f && uv[1] >= 0.0f && uv[1] <= 1.0f))
+            {
+                vboRecycle(dst, byteSize);
+                return false;
+            }
+            const float* pos = reinterpret_cast<const float*>(v + posOff);
+            if (!(pos[0] >= -31.0f && pos[0] <= 31.0f &&
+                  pos[1] >= -31.0f && pos[1] <= 31.0f &&
+                  pos[2] >= -31.0f && pos[2] <= 31.0f))
+            {
+                vboRecycle(dst, byteSize);
+                return false;
+            }
+            int iu = static_cast<int>(uv[0] * 32768.0f + 0.5f);
+            int iv = static_cast<int>(uv[1] * 32768.0f + 0.5f);
+            if (iu > 32767) iu = 32767;
+            if (iv > 32767) iv = 32767;
+            triDst[k].u = static_cast<std::uint16_t>(iu);
+            triDst[k].v = static_cast<std::uint16_t>(iv);
+            if (applyLegacy)
+            {
+                const unsigned int r = s_legacyLut[abgr & 0xFFu];
+                const unsigned int g = s_legacyLut[(abgr >> 8) & 0xFFu];
+                const unsigned int bl = s_legacyLut[(abgr >> 16) & 0xFFu];
+                abgr = (abgr & 0xFF000000u) | r | (g << 8) | (bl << 16);
+            }
+            triDst[k].color565 = pack565FromAbgr(abgr);
+            const float sx = pos[0] * 1024.0f;
+            const float sy = pos[1] * 1024.0f;
+            const float sz = pos[2] * 1024.0f;
+            triDst[k].x = static_cast<std::int16_t>(sx >= 0.0f ? sx + 0.5f : sx - 0.5f);
+            triDst[k].y = static_cast<std::int16_t>(sy >= 0.0f ? sy + 0.5f : sy - 0.5f);
+            triDst[k].z = static_cast<std::int16_t>(sz >= 0.0f ? sz + 0.5f : sz - 0.5f);
+        }
+        pspInsetTriangleCompactUv(triDst);
+    }
+
+    sceKernelDcacheWritebackRange(dst, static_cast<unsigned int>(byteSize));
+
+    renderReleaseCapturedVbo(outMesh);
+    outMesh.clear();
+    std::vector<std::int32_t>().swap(outMesh.raw);
+    outMesh.vertexCount = totalVerts;
+    outMesh.stride = static_cast<int>(sizeof(CompactTerrainVertex));
+    outMesh.primitive = RenderPrimitive::Triangles;
+    outMesh.hasTexture = true;
+    outMesh.hasColor = true;
+
+    const unsigned int id = allocStaticVboSlot();
+    PspStaticVbo& vbo = s_staticVbos[id];
+    vbo.data = dst;
+    vbo.byteSize = byteSize;
+    vbo.vertexCount = totalVerts;
+    vbo.stride = static_cast<int>(sizeof(CompactTerrainVertex));
+    vbo.vtype = GU_TEXTURE_16BIT | GU_COLOR_5650 | GU_VERTEX_16BIT | GU_TRANSFORM_3D;
+    vbo.guPrim = GU_TRIANGLES;
+    vbo.compact16 = true;
+    vbo.hasTexture = true;
+    vbo.hasColor = true;
+    vbo.hasNormals = false;
+    outMesh.pspVbo = id;
+    return true;
+}
+
 
 struct PspClipVert
 {
@@ -2767,6 +3476,11 @@ struct PspClipOutVert
 };
 
 static std::vector<PspClipOutVert> s_clipOut;
+
+void renderPspPurgeVboPool()
+{
+    vboPoolPurge();
+}
 
 void renderPspTrimWorldPools()
 {
@@ -2797,7 +3511,7 @@ static inline float pspClipPlaneDist(const PspClipVert& v, int plane)
 {
     switch (plane)
     {
-        case 0:  return v.cz + v.cw; // near:   z >= -w
+        case 0:  return v.cz + 0.998f * v.cw; // near: slight guard inside z >= -w for 24-bit GE float
         case 1:  return v.cx + v.cw; // left:   x >= -w
         case 2:  return v.cw - v.cx; // right:  x <=  w
         case 3:  return v.cy + v.cw; // bottom: y >= -w
@@ -2842,16 +3556,29 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
     if (!vbo.compact16 && !smallNonCompact)
         return false;
 
-    // Exact section-local camera origin (for orthonormal terrain mv = [R | t], eyeL = -R^T * t).
+    // Exact section-local camera origin (for orthonormal terrain mv = [R | t], eyeL = -R^T * t) via VFPU.
     const Mat4f& mv = s_mvStack[s_mvTop];
-    const float eyeLX = -(mv.m[0] * mv.m[12] + mv.m[1] * mv.m[13] + mv.m[2] * mv.m[14]);
-    const float eyeLY = -(mv.m[4] * mv.m[12] + mv.m[5] * mv.m[13] + mv.m[6] * mv.m[14]);
-    const float eyeLZ = -(mv.m[8] * mv.m[12] + mv.m[9] * mv.m[13] + mv.m[10] * mv.m[14]);
+    float eyeLX, eyeLY, eyeLZ;
+    __asm__ volatile(
+        "ulv.q  C000.q,  0(%3)\n"
+        "ulv.q  C010.q, 16(%3)\n"
+        "ulv.q  C020.q, 32(%3)\n"
+        "ulv.q  C030.q, 48(%3)\n"
+        "vdot.t S100, C000.t, C030.t\n"
+        "vdot.t S101, C010.t, C030.t\n"
+        "vdot.t S102, C020.t, C030.t\n"
+        "vneg.t C100.t, C100.t\n"
+        "mfv    %0, S100\n"
+        "mfv    %1, S101\n"
+        "mfv    %2, S102\n"
+        : "=r"(eyeLX), "=r"(eyeLY), "=r"(eyeLZ)
+        : "r"(mv.m)
+    );
     if (vbo.compact16)
     {
-        if (eyeLX < -4.0f || eyeLX > 20.0f ||
-            eyeLY < -4.0f || eyeLY > 20.0f ||
-            eyeLZ < -4.0f || eyeLZ > 20.0f)
+        if (eyeLX < -2.0f || eyeLX > 18.0f ||
+            eyeLY < -2.0f || eyeLY > 18.0f ||
+            eyeLZ < -2.0f || eyeLZ > 18.0f)
             return false;
     }
 
@@ -2859,7 +3586,7 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
     const int iEyeX = static_cast<int>(eyeLX * 1024.0f);
     const int iEyeY = static_cast<int>(eyeLY * 1024.0f);
     const int iEyeZ = static_cast<int>(eyeLZ * 1024.0f);
-    constexpr int kNearThresh = 4096; // 4.0 blocks in 1/1024 fixed-point section space
+    constexpr int kNearThresh = 2304; // 2.25 blocks in 1/1024 fixed-point section space
 
     // Exact byte offsets for non-compact GE vertices (must match vbo.vtype layout).
     int ncOff = 0;
@@ -2872,6 +3599,7 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
 
     bool mvpLoaded = false;
     bool hwMatrixApplied = false;
+    bool nonCompactNeedsClip = false;
     if (s_clipOut.capacity() < 512)
         s_clipOut.reserve(512);
     s_clipOut.clear();
@@ -2940,13 +3668,6 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
                     hwRunVerts += 3;
                     continue;
                 }
-                if (hwRunVerts > 0)
-                {
-                    flushHwRun(hwRunStart, hwRunVerts);
-                    hwRunVerts = 0;
-                    mvpLoaded = false; // Guard VFPU C000..C030 against any flush/rebind side effect.
-                }
-                hwRunStart = i + 3;
             }
 
             loadMvpLazy();
@@ -3008,12 +3729,31 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
             }
 
             // Trivial frustum reject.
-            if (tri[0].cx < -tri[0].cw && tri[1].cx < -tri[1].cw && tri[2].cx < -tri[2].cw) continue;
-            if (tri[0].cx >  tri[0].cw && tri[1].cx >  tri[1].cw && tri[2].cx >  tri[2].cw) continue;
-            if (tri[0].cy < -tri[0].cw && tri[1].cy < -tri[1].cw && tri[2].cy < -tri[2].cw) continue;
-            if (tri[0].cy >  tri[0].cw && tri[1].cy >  tri[1].cw && tri[2].cy >  tri[2].cw) continue;
-            if (tri[0].cz < -tri[0].cw && tri[1].cz < -tri[1].cw && tri[2].cz < -tri[2].cw) continue;
-            if (tri[0].cz >  tri[0].cw && tri[1].cz >  tri[1].cw && tri[2].cz >  tri[2].cw) continue;
+            const bool rejected =
+                (tri[0].cx < -tri[0].cw && tri[1].cx < -tri[1].cw && tri[2].cx < -tri[2].cw) ||
+                (tri[0].cx >  tri[0].cw && tri[1].cx >  tri[1].cw && tri[2].cx >  tri[2].cw) ||
+                (tri[0].cy < -tri[0].cw && tri[1].cy < -tri[1].cw && tri[2].cy < -tri[2].cw) ||
+                (tri[0].cy >  tri[0].cw && tri[1].cy >  tri[1].cw && tri[2].cy >  tri[2].cw) ||
+                (tri[0].cz < -tri[0].cw && tri[1].cz < -tri[1].cw && tri[2].cz < -tri[2].cw) ||
+                (tri[0].cz >  tri[0].cw && tri[1].cz >  tri[1].cw && tri[2].cz >  tri[2].cw);
+            if (rejected)
+            {
+                if (vbo.compact16)
+                {
+                    if (hwRunVerts > 0)
+                    {
+                        flushHwRun(hwRunStart, hwRunVerts);
+                        hwRunVerts = 0;
+                        mvpLoaded = false;
+                    }
+                    hwRunStart = i + 3;
+                }
+                else
+                {
+                    nonCompactNeedsClip = true;
+                }
+                continue;
+            }
 
             // Trivial accept if all 3 vertices are safely inside PSP GE 12-bit guard band.
             bool safe = true;
@@ -3029,9 +3769,31 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
             }
             if (safe)
             {
+                if (vbo.compact16)
+                {
+                    // Keep unclipped nearby triangles in the exact same GU_VERTEX_16BIT HW run
+                    // so real PSP GE 24-bit floats never diverge against GU_VERTEX_32BITF at block seams.
+                    hwRunVerts += 3;
+                    continue;
+                }
                 for (int k = 0; k < 3; ++k)
                     s_clipOut.push_back({ tri[k].u, tri[k].v, tri[k].color, tri[k].x, tri[k].y, tri[k].z });
                 continue;
+            }
+
+            if (vbo.compact16)
+            {
+                if (hwRunVerts > 0)
+                {
+                    flushHwRun(hwRunStart, hwRunVerts);
+                    hwRunVerts = 0;
+                    mvpLoaded = false;
+                }
+                hwRunStart = i + 3;
+            }
+            else
+            {
+                nonCompactNeedsClip = true;
             }
 
             // Sutherland-Hodgman clip against near, left, right, bottom, top planes.
@@ -3081,7 +3843,19 @@ static bool pspDrawNearSectionClipped(const PspStaticVbo& vbo, const int* firsts
         }
 
         if (vbo.compact16 && hwRunVerts > 0)
+        {
             flushHwRun(hwRunStart, hwRunVerts);
+            mvpLoaded = false;
+        }
+    }
+
+    // For non-compact VBOs (e.g. ModelRenderer mob parts with normals), if every
+    // triangle was safely inside the guard band, fall back to the direct HW VBO
+    // draw so normals/lighting are preserved and zero vertices are copied.
+    if (!vbo.compact16 && !nonCompactNeedsClip)
+    {
+        s_clipOut.clear();
+        return false;
     }
 
     if (!s_clipOut.empty())
@@ -3258,8 +4032,12 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
     bool closeLoop = false;
     const int guPrim = primitiveToGu(mesh.primitive, expandQuads, closeLoop);
 
+    const bool bakePerVertexBrightness = mesh.hasBrightness && s_lightmapValid;
+    const bool applyCurrentLmToVerts = !bakePerVertexBrightness && mesh.hasColor && s_lightmapEnabled && s_lightmapValid;
+    const bool effectiveHasColor = mesh.hasColor || bakePerVertexBrightness;
+
     int vtype = 0, outStride = 0, offCol = 0, offNorm = 0, offPos = 0;
-    computeFloatGeLayout(mesh.hasTexture, mesh.hasColor, mesh.hasNormals,
+    computeFloatGeLayout(mesh.hasTexture, effectiveHasColor, mesh.hasNormals,
                          vtype, outStride, offCol, offNorm, offPos);
 
     const unsigned char* srcBase = static_cast<const unsigned char*>(mesh.data) +
@@ -3269,7 +4047,7 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
     applyTextureIfNeeded(mesh.hasTexture);
     if (s_fogEnabled) applyFogIfNeeded();
     applyMatricesIfNeeded(false);
-    applyColorIfNeeded(mesh.hasColor);
+    applyColorIfNeeded(effectiveHasColor);
 
     if ((guPrim == GU_LINES || guPrim == GU_LINE_STRIP) && !closeLoop &&
         !mesh.hasTexture && !mesh.hasNormals && !mesh.positionShort && mesh.count >= 2 && mesh.count <= 256)
@@ -3335,7 +4113,7 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
             const int outVerts = batchQuads * 6;
             const int outBytes = outVerts * outStride;
             if (ensureListSpace(outBytes + 512))
-                applyDrawState(mesh.hasTexture, mesh.hasColor, false);
+                applyDrawState(mesh.hasTexture, effectiveHasColor, false);
             unsigned char* dst = static_cast<unsigned char*>(allocGeMemAligned16(outBytes));
             if (!dst)
                 break;
@@ -3355,7 +4133,9 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
                                        mesh.hasTexture, mesh.texCoordOffset,
                                        mesh.hasColor, mesh.colorOffset,
                                        mesh.hasNormals, mesh.normalOffset,
-                                       offCol, offNorm, offPos);
+                                       offCol, offNorm, offPos,
+                                       bakePerVertexBrightness, mesh.brightnessOffset,
+                                       applyCurrentLmToVerts);
                 }
             }
             std::memcpy(dst, scratch, static_cast<std::size_t>(outBytes));
@@ -3411,7 +4191,7 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
             const int n = std::min(batchLimit, mesh.count - offset);
             const int outBytes = n * outStride;
             if (ensureListSpace(outBytes + 512))
-                applyDrawState(mesh.hasTexture, mesh.hasColor, false);
+                applyDrawState(mesh.hasTexture, effectiveHasColor, false);
             unsigned char* dst = static_cast<unsigned char*>(allocGeMemAligned16(outBytes));
             if (!dst)
                 break;
@@ -3426,7 +4206,9 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
                                    mesh.hasTexture, mesh.texCoordOffset,
                                    mesh.hasColor, mesh.colorOffset,
                                    mesh.hasNormals, mesh.normalOffset,
-                                   offCol, offNorm, offPos);
+                                   offCol, offNorm, offPos,
+                                   bakePerVertexBrightness, mesh.brightnessOffset,
+                                   applyCurrentLmToVerts);
             }
             std::memcpy(dst, scratch, static_cast<std::size_t>(outBytes));
             sceGuDrawArray(guPrim, vtype, n, nullptr, dst);
@@ -3436,7 +4218,7 @@ bool renderDrawInterleaved(const RenderInterleavedMesh& mesh)
         }
     }
 
-    if (mesh.hasColor)
+    if (effectiveHasColor)
         s_colorDirtyOnGu = true;
     return true;
 }

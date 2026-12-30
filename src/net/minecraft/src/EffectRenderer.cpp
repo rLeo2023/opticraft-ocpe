@@ -244,6 +244,11 @@ void EffectRenderer::addBlockHitEffects(int_t i, int_t j, int_t k, int_t l)
 {
     if (worldObj == nullptr)
         return;
+#if PLATFORM_PSP
+    static unsigned char s_pspHitToggle = 0;
+    if ((++s_pspHitToggle) & 1u)
+        return;
+#endif
 
     int_t i1 = worldObj->getBlockId(i, j, k);
     if (i1 <= 0 || i1 >= Block::BLOCK_REGISTRY_SIZE)

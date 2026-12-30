@@ -137,7 +137,7 @@ private:
 	// path. Publish consults it to attach the entities the worker-side
 	// decode deliberately left for the game thread.
 	AnvilChunkLoader *asyncAnvilWorkerLoader;
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
 	// Publish pacing clock (see the comment in drainAsyncGeneratedChunks):
 	// the next async publish is held until this timestamp, set to the last
 	// publish's start plus twice its measured cost.
@@ -148,7 +148,7 @@ private:
 	// Per-tick synchronous-generation budget (see PLATFORM_GENERATE_CHUNKS_PER_TICK).
 	// Reset at the start of every world tick; incremented for each chunk generated.
 	int_t genChunksThisTick;
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
 	// Wall-clock pacing for the synchronous fallback in provideChunk (the
 	// valve comment there): the next valve attempt is held until this
 	// timestamp, set to the last one's start plus twice its measured cost.

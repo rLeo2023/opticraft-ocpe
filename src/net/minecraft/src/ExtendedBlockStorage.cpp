@@ -326,3 +326,98 @@ void ExtendedBlockStorage::validateNibbleArraySize(const NibbleArray &array)
 	if (array.data.size() != (size_t)(BLOCK_COUNT >> 1))
 		throw std::invalid_argument("ExtendedBlockStorage nibble array must contain 2048 bytes");
 }
+
+#ifdef PSP_PLATFORM
+#include <cstring>
+#include <mutex>
+#include "psp/system/PspBootstrap.h"
+
+namespace
+{
+	std::mutex s_ebsPoolMtx;
+	std::vector<ExtendedBlockStorage *> s_ebsPool;
+}
+
+ExtendedBlockStorage *ExtendedBlockStorage::acquire(int_t yBaseIn)
+{
+	ExtendedBlockStorage *recycled = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(s_ebsPoolMtx);
+		if (!s_ebsPool.empty())
+		{
+			recycled = s_ebsPool.back();
+			s_ebsPool.pop_back();
+		}
+	}
+	if (recycled != nullptr)
+	{
+		recycled->yBase = yBaseIn;
+		recycled->blockRefCount = 0;
+		recycled->tickRefCount = 0;
+		recycled->blockMSBArray.reset();
+		if (recycled->blockLSBArray.size() == static_cast<size_t>(BLOCK_COUNT))
+			std::memset(recycled->blockLSBArray.data(), 0, static_cast<size_t>(BLOCK_COUNT));
+		else
+			recycled->blockLSBArray.assign(static_cast<size_t>(BLOCK_COUNT), 0);
+		if (recycled->blockMetadataArray.data.size() == static_cast<size_t>(BLOCK_COUNT / 2))
+			std::memset(recycled->blockMetadataArray.data.data(), 0, static_cast<size_t>(BLOCK_COUNT / 2));
+		else
+			recycled->blockMetadataArray = NibbleArray(BLOCK_COUNT, NIBBLE_DEPTH_BITS);
+		if (recycled->blocklightArray.data.size() == static_cast<size_t>(BLOCK_COUNT / 2))
+			std::memset(recycled->blocklightArray.data.data(), 0, static_cast<size_t>(BLOCK_COUNT / 2));
+		else
+			recycled->blocklightArray = NibbleArray(BLOCK_COUNT, NIBBLE_DEPTH_BITS);
+		if (recycled->skylightArray.data.size() == static_cast<size_t>(BLOCK_COUNT / 2))
+			std::memset(recycled->skylightArray.data.data(), 0, static_cast<size_t>(BLOCK_COUNT / 2));
+		else
+			recycled->skylightArray = NibbleArray(BLOCK_COUNT, NIBBLE_DEPTH_BITS);
+		return recycled;
+	}
+	return new ExtendedBlockStorage(yBaseIn);
+}
+
+void ExtendedBlockStorage::release(ExtendedBlockStorage *section)
+{
+	if (section == nullptr)
+		return;
+	const std::size_t maxPool = PspBootstrap::isSlimRam() ? 40u : 20u;
+	if (!PspBootstrap::isSlimRam() && PspBootstrap::freeHeapKb() < 1600)
+	{
+		delete section;
+		return;
+	}
+	section->blockMSBArray.reset();
+	std::lock_guard<std::mutex> lock(s_ebsPoolMtx);
+	if (s_ebsPool.size() < maxPool)
+	{
+		s_ebsPool.push_back(section);
+		return;
+	}
+	delete section;
+}
+
+void ExtendedBlockStorage::purgePool()
+{
+	std::vector<ExtendedBlockStorage *> toDelete;
+	{
+		std::lock_guard<std::mutex> lock(s_ebsPoolMtx);
+		toDelete.swap(s_ebsPool);
+	}
+	for (ExtendedBlockStorage *s : toDelete)
+		delete s;
+}
+#else
+ExtendedBlockStorage *ExtendedBlockStorage::acquire(int_t yBaseIn)
+{
+	return new ExtendedBlockStorage(yBaseIn);
+}
+
+void ExtendedBlockStorage::release(ExtendedBlockStorage *section)
+{
+	delete section;
+}
+
+void ExtendedBlockStorage::purgePool()
+{
+}
+#endif

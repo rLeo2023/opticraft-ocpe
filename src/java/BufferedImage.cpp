@@ -6,6 +6,9 @@
 #include <cstring>
 
 #include "stb_image.h"
+#ifdef PSP_PLATFORM
+#include "psp/java/PspPngStream.h"
+#endif
 
 std::size_t BufferedImage::checkedPixelCount(int_t width, int_t height)
 {
@@ -155,8 +158,37 @@ static int istream_eof(void *user)
 
 stbi_io_callbacks stbi_io_callbacks_istream = { istream_read, istream_skip, istream_eof };
 
-BufferedImage BufferedImage::ImageIO_read(std::istream &in)
+BufferedImage BufferedImage::ImageIO_read(std::istream &in, int_t maxDim)
 {
+#ifdef PSP_PLATFORM
+    // Streaming scanline-by-scanline PNG decoder (ported from DSi): decodes and
+    // downscales on the fly with ~60 KB peak instead of stb_image's 1-3 MB spike.
+    {
+        int pw = 0, ph = 0;
+        if (pspPngPeekSize(in, pw, ph) && pw > 0 && ph > 0)
+        {
+            int targetW = pw;
+            int targetH = ph;
+            if (maxDim > 0 && (pw > maxDim || ph > maxDim))
+            {
+                if (pw >= ph)
+                {
+                    targetW = maxDim;
+                    targetH = std::max<int>(1, (ph * maxDim) / pw);
+                }
+                else
+                {
+                    targetH = maxDim;
+                    targetW = std::max<int>(1, (pw * maxDim) / ph);
+                }
+            }
+            std::unique_ptr<unsigned char[]> streamed;
+            int outW = 0, outH = 0;
+            if (pspPngDecodeRgba(in, targetW, targetH, streamed, outW, outH) && streamed && outW > 0 && outH > 0)
+                return BufferedImage(outW, outH, std::move(streamed));
+        }
+    }
+#endif
     // Solicitar directamente 4 canales (STBI_rgb_alpha).
     // stb_image convierte internamente 1, 2, 3 o 4 canales a RGBA de 32 bits de forma nativa.
     int w = 0, h = 0, comp = 0;
@@ -166,14 +198,55 @@ BufferedImage BufferedImage::ImageIO_read(std::istream &in)
         throw std::runtime_error(std::string("ImageIO_read: decode failed: ") +
                                  (stbi_failure_reason() ? stbi_failure_reason() : "unknown"));
 
-    const std::size_t byteCount = checkedRgbaByteCount(w, h);
-    std::unique_ptr<unsigned char[]> data = Util::make_unique<unsigned char[]>(byteCount);
+    try
+    {
+        int outW = w;
+        int outH = h;
+        if (maxDim > 0 && (w > maxDim || h > maxDim))
+        {
+            if (w >= h)
+            {
+                outW = maxDim;
+                outH = std::max<int>(1, (h * maxDim) / w);
+            }
+            else
+            {
+                outH = maxDim;
+                outW = std::max<int>(1, (w * maxDim) / h);
+            }
+        }
 
-    // Copia directa en un solo bloque con std::memcpy sin bucles C++ manuales
-    std::memcpy(data.get(), raw_data, byteCount);
-    stbi_image_free(raw_data);
+        const std::size_t byteCount = checkedRgbaByteCount(outW, outH);
+        std::unique_ptr<unsigned char[]> data = Util::make_unique<unsigned char[]>(byteCount);
 
-    return BufferedImage(w, h, std::move(data));
+        if (outW == w && outH == h)
+        {
+            std::memcpy(data.get(), raw_data, byteCount);
+        }
+        else
+        {
+            unsigned char *dst = data.get();
+            for (int y = 0; y < outH; ++y)
+            {
+                const int sy = std::min(h - 1, (y * h) / outH);
+                const unsigned char *srcRow = raw_data + static_cast<std::size_t>(sy) * static_cast<std::size_t>(w) * 4u;
+                unsigned char *dstRow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(outW) * 4u;
+                for (int x = 0; x < outW; ++x)
+                {
+                    const int sx = std::min(w - 1, (x * w) / outW);
+                    std::memcpy(dstRow + static_cast<std::size_t>(x) * 4u,
+                                srcRow + static_cast<std::size_t>(sx) * 4u, 4u);
+                }
+            }
+        }
+        stbi_image_free(raw_data);
+        return BufferedImage(outW, outH, std::move(data));
+    }
+    catch (...)
+    {
+        stbi_image_free(raw_data);
+        throw;
+    }
 }
 
 BufferedImage BufferedImage::downscaleToMax(int_t maxDim) const

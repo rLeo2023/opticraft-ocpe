@@ -2,23 +2,27 @@
 
 #include <chrono>
 #include <cstddef>
-#if defined(WII_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PSP_PLATFORM)
 #include <atomic>
 #include <deque>
 #include <mutex>
 #include <new>
+#ifdef PSP_PLATFORM
+#include <pspthreadman.h>
+#else
 #include <unistd.h>
+#endif
 #endif
 #include <thread>
 
 #include "GuiMultiplayer.h"
 #include "ServerNBTStorage.h"
 #include "java/System.h"
-#if defined(WII_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PSP_PLATFORM)
 #include "platform/Thread.h"
 #endif
 
-#if defined(WII_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PSP_PLATFORM)
 namespace
 {
 std::mutex wiiQueueMutex;
@@ -48,7 +52,7 @@ std::shared_ptr<ServerNBTStorage> popWiiPoll()
 
 void ThreadPollServers::start(const std::shared_ptr<ServerNBTStorage> &server)
 {
-#if defined(WII_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PSP_PLATFORM)
     // DNS is a blocking IOS call and libogc's resolver is not cancellable.
     // Running one row inline used to freeze the server list for the resolver's
     // timeout on every hostname. A single persistent worker keeps the list
@@ -81,7 +85,7 @@ void ThreadPollServers::start(const std::shared_ptr<ServerNBTStorage> &server)
 #endif
 }
 
-#if defined(WII_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PSP_PLATFORM)
 bool ThreadPollServers::ensureWiiWorker()
 {
     if (wiiWorkerStarted.load(std::memory_order_acquire))
@@ -95,7 +99,13 @@ bool ThreadPollServers::ensureWiiWorker()
     PlatformThread *worker = new (std::nothrow) PlatformThread();
     if (worker == nullptr)
         return false;
-    if (!worker->start(&ThreadPollServers::wiiWorkerEntry, nullptr, 96 * 1024, 64))
+    if (!worker->start(&ThreadPollServers::wiiWorkerEntry, nullptr,
+#ifdef PSP_PLATFORM
+        48 * 1024, 48
+#else
+        96 * 1024, 64
+#endif
+    ))
     {
         delete worker;
         return false;
@@ -118,7 +128,11 @@ void *ThreadPollServers::wiiWorkerEntry(void *)
             run(server);
             continue;
         }
+        #ifdef PSP_PLATFORM
+        sceKernelDelayThread(20000);
+#else
         usleep(20000);
+#endif
     }
     return nullptr;
 }

@@ -1,4 +1,7 @@
 #include "CustomColorizer.h"
+#include "ColorizerGrass.h"
+#include "ColorizerFoliage.h"
+#include "platform/PlatformConfig.h"
 
 #include <algorithm>
 #include <cmath>
@@ -57,9 +60,18 @@ void CustomColorizer::update(RenderEngine *engine)
 
 	// These three maps are honored even with Custom Colors off, matching C6's
 	// biome colormap replacement behavior.
+#if PLATFORM_PSP
+	// On PSP, ColorizerGrass::getBuffer() and ColorizerFoliage::getBuffer()
+	// already hold /misc/grasscolor.png and /misc/foliagecolor.png (512 KB);
+	// reuse them instead of keeping duplicate 256 KB copies in RAM.
+	grassColors.shrink_to_fit();
+	foliageColors.shrink_to_fit();
+	waterColors = loadColors(engine, "/misc/watercolorX.png", 65536);
+#else
 	grassColors = loadColors(engine, "/misc/grasscolor.png", 65536);
 	foliageColors = loadColors(engine, "/misc/foliagecolor.png", 65536);
 	waterColors = loadColors(engine, "/misc/watercolorX.png", 65536);
+#endif
 	if (!Config::isCustomColors()) return;
 
 	foliagePineColors = loadColors(engine, "/misc/pinecolor.png", 65536);
@@ -139,14 +151,26 @@ int_t CustomColorizer::getColorMultiplier(Block *block, IBlockAccess *access, in
 	const std::vector<int_t> *colors=nullptr, *swamp=nullptr;
 	if (block == Block::grass || block == Block::tallGrass)
 	{
-		colors=&grassColors; swamp=&swampGrassColors;
+#if PLATFORM_PSP
+		colors = !grassColors.empty() ? &grassColors : &ColorizerGrass::getBuffer();
+#else
+		colors=&grassColors;
+#endif
+		swamp=&swampGrassColors;
 	}
 	else if (block == Block::leaves || block == Block::vine)
 	{
 		const int_t md=access->getBlockMetadata(x,y,z)&3;
 		if (block == Block::leaves && md==1 && !foliagePineColors.empty()) colors=&foliagePineColors;
 		else if (block == Block::leaves && md==2 && !foliageBirchColors.empty()) colors=&foliageBirchColors;
-		else { colors=&foliageColors; swamp=&swampFoliageColors; }
+		else {
+#if PLATFORM_PSP
+			colors = !foliageColors.empty() ? &foliageColors : &ColorizerFoliage::getBuffer();
+#else
+			colors=&foliageColors;
+#endif
+			swamp=&swampFoliageColors;
+		}
 	}
 	if (colors != nullptr && !colors->empty())
 	{

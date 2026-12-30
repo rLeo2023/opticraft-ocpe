@@ -6,6 +6,9 @@
 #include "java/Type.h"
 #include "platform/PlatformTuning.h"
 #include "platform/world/ViewDistancePolicy.h"
+#if PLATFORM_PSP
+#include "psp/system/PspBootstrap.h"
+#endif
 
 namespace ChunkMemoryPolicy
 {
@@ -19,7 +22,7 @@ struct RetentionPolicy
 
 inline RetentionPolicy retentionPolicy(bool readOnly)
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     // The radii follow the selected view-distance rung
     // (platform/world/ViewDistancePolicy.h, Ps2CoreTuning.h); the rate knobs
     // below stay exactly as tuned. The read-only aliases are the same values
@@ -36,6 +39,17 @@ inline RetentionPolicy retentionPolicy(bool readOnly)
         };
     }
 
+#if PLATFORM_PSP
+    if (!PspBootstrap::isSlimRam())
+    {
+        return {
+            loadRadius,
+            unloadRadius,
+            3,
+            20
+        };
+    }
+#endif
     return {
         loadRadius,
         unloadRadius,

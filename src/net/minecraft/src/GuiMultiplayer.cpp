@@ -611,7 +611,17 @@ void GuiMultiplayer::syncControllerFocus()
         return;
     GuiButton *button = findButton(controllerFocus);
     if (button != nullptr && button->enabled && button->enabled2)
+    {
         button->setKeyboardSelected(true);
+#if defined(PSP_PLATFORM)
+        if (mc != nullptr && width > 0 && height > 0)
+        {
+            const int_t guiX = button->xPosition + button->getButtonWidth() / 2;
+            const int_t guiY = button->yPosition + button->getButtonHeight() / 2;
+            platformSetMenuCursor(guiX * mc->displayWidth / width, guiY * mc->displayHeight / height);
+        }
+#endif
+    }
 #endif
 }
 
@@ -785,25 +795,26 @@ void GuiMultiplayer::handleSpecializedMenuInput()
     padOpeningTurnArmed = false;
     if (openingTurn)
         return;
-#if defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
-    // While the pointer/analog cursor owns the panel, pointer selection wins:
-    // pad navigation would fight it and the cursor is already ON the button.
-    // Clearing keyboardSelectedControlIndex ensures GuiScreen does not mask hover.
-    if (platformMenuPointerActive())
-        return;
-#endif
     constexpr std::uint32_t backMask = PLATFORM_TEXT_CLOSE;
 #else
     constexpr std::uint32_t backMask = PLATFORM_TEXT_CLOSE | PLATFORM_TEXT_SHIFT;
 #endif
+    // Always honor Circle/Back even when analog pointer mode is active.
     if ((pad.pressed & backMask) != 0)
     {
         if (mc != nullptr && mc->sndManager != nullptr)
             mc->sndManager->playSoundFX("random.back", 1.0f, 1.0f);
         GuiButton *cancel = findButton(0);
         if (cancel != nullptr) actionPerformed(cancel);
+        else if (mc != nullptr) mc->displayGuiScreen(parentScreen);
         return;
     }
+#if defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
+    // While the pointer/analog cursor owns the panel, pointer selection wins:
+    // pad navigation would fight it and the cursor is already ON the button.
+    if (platformMenuPointerActive())
+        return;
+#endif
     if ((pad.pressed & PLATFORM_TEXT_LEFT) != 0) moveControllerFocusHorizontal(-1);
     else if ((pad.pressed & PLATFORM_TEXT_RIGHT) != 0) moveControllerFocusHorizontal(1);
     else if ((pad.pressed & PLATFORM_TEXT_UP) != 0) moveControllerFocusVertical(-1);
@@ -928,7 +939,11 @@ void GuiMultiplayer::pollServer(const std::shared_ptr<ServerNBTStorage> &server)
     }
     // Bounded status exchange: the server list must never park the worker on
     // a host that accepts TCP and then never answers the ping.
+#if PLATFORM_PSP
+    socket->setReadTimeout(3000);
+#else
     socket->setReadTimeout(5000);
+#endif
 
     // 1.8.9-pinned rows (or Auto following a 1.8.9 global default) answer
     // the 1.8 status handshake instead of the 0xFE ping.

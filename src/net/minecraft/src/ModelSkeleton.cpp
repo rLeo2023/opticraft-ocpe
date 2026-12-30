@@ -31,7 +31,7 @@ ModelSkeleton::ModelSkeleton()
 	bipedLeftLeg->setRotationPoint(2.0f, 12.0f, 0.0f);
 	aimedBow = true;
 
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 	// Skeleton head and headwear always share the same transform. Fold the
 	// overlay cube into the head mesh so the PS2 submits both with one
 	// persistent-mesh draw instead of two. Skeletons never toggle the
@@ -44,7 +44,7 @@ ModelSkeleton::ModelSkeleton()
 void ModelSkeleton::render(Entity* entity, float f, float f1, float f2, float f3, float f4, float f5)
 {
 	(void)entity;
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 #ifdef PS2_OPTIMIZATION_VALIDATION
 	Ps2OptimizationValidation::skeletonCullDraw();
 #endif
@@ -64,7 +64,7 @@ void ModelSkeleton::render(Entity* entity, float f, float f1, float f2, float f3
 
 void ModelSkeleton::setRotationAngles(float f, float f1, float f2, float f3, float f4, float f5)
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 	(void)f5;
 
 	// ModelZombie::setRotationAngles() calls ModelBiped first, but for a

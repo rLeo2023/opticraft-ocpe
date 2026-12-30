@@ -27,10 +27,9 @@ ThreadDownloadImage::~ThreadDownloadImage()
 
 void ThreadDownloadImage::start()
 {
-#ifdef WII_PLATFORM
-	// The Wii backend currently exposes multiplayer TCP only. readUrl() returns
-	// false immediately, so execute it inline instead of invoking std::thread,
-	// which is an ENOSYS stub in devkitPPC.
+#if defined(WII_PLATFORM) || defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+	// These console backends expose multiplayer TCP only. readUrl() returns
+	// false immediately, so execute it inline instead of invoking std::thread.
 	run();
 #else
 	worker = std::thread(&ThreadDownloadImage::run, this);

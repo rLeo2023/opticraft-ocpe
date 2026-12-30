@@ -10,6 +10,9 @@
 #include "platform/PlatformTuning.h"
 
 #include <cmath>
+#if PLATFORM_PSP
+#include "psp/system/PspMeOffload.h"
+#endif
 
 namespace
 {
@@ -235,6 +238,32 @@ void MapGenCaves::generateCaveNode(long_t seed, int_t chunkX, int_t chunkZ,
             break;
     }
 }
+
+#if PLATFORM_PSP
+bool MapGenCaves::generateOnPspMe(World *world, int_t chunkX, int_t chunkZ, byte_t blocks[])
+{
+    if (world == nullptr || blocks == nullptr || range <= 1)
+        return false;
+    const long_t worldSeed = prepareSourceSeeding(world);
+    WorldChunkManager *wcm = getWorldChunkManager();
+    uint8_t topBlocks[256];
+    const int_t baseX = JavaArithmetic::intMul(chunkX, 16);
+    const int_t baseZ = JavaArithmetic::intMul(chunkZ, 16);
+    const uint8_t defaultTop = static_cast<uint8_t>(Block::grass->blockID);
+    for (int_t lx = 0; lx < 16; ++lx)
+    {
+        for (int_t lz = 0; lz < 16; ++lz)
+        {
+            BiomeGenBase *biome = (wcm != nullptr) ? wcm->getBiomeGenAt(baseX + lx, baseZ + lz) : nullptr;
+            topBlocks[lx * 16 + lz] = (biome != nullptr) ? static_cast<uint8_t>(biome->topBlock) : defaultTop;
+        }
+    }
+    return pspMeGenerateCaves(worldSeed, cachedXMultiplier, cachedZMultiplier,
+                              chunkX, chunkZ, sourceRange, range,
+                              PLATFORM_CAVE_RARITY, topBlocks,
+                              reinterpret_cast<uint8_t *>(blocks)) != 0;
+}
+#endif
 
 void MapGenCaves::generateChunk(World *, int_t sourceChunkX, int_t sourceChunkZ,
                                 int_t targetChunkX, int_t targetChunkZ, byte_t blocks[])

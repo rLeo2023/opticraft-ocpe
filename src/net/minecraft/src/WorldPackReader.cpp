@@ -661,9 +661,13 @@ std::string savesDirectory(const std::string& dataDir)
 {
     if (dataDir.empty() || PlatformStorage::hasPrefix(dataDir, "nosave:"))
         return std::string();
+#if PLATFORM_PSP
+    return PlatformStorage::join(dataDir, "worlds");
+#else
     if (ClientPlatformPolicy::saveConverterUsesSavesSubdirectory())
         return PlatformStorage::join(dataDir, "saves");
     return dataDir;
+#endif
 }
 
 bool readDirectoryLevelMetadata(const std::string& directoryPath, WorldPackInfo& outInfo)

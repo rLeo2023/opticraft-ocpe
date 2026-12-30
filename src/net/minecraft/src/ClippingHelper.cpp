@@ -1,5 +1,25 @@
 #include "ClippingHelper.h"
 #include "platform/PlatformConfig.h"
+#include <cstdint>
+
+#if PLATFORM_PSP
+static inline int32_t pspVfpuPlaneDotSign(const float plane[4], float x, float y, float z)
+{
+    int32_t bits;
+    __asm__ volatile(
+        "ulv.q  C000.q, 0(%1)\n"
+        "mtv    %2, S010\n"
+        "mtv    %3, S011\n"
+        "mtv    %4, S012\n"
+        "vone.s S013\n"
+        "vdot.q S020, C000.q, C010.q\n"
+        "mfv    %0, S020\n"
+        : "=r"(bits)
+        : "r"(plane), "r"(x), "r"(y), "r"(z)
+    );
+    return bits;
+}
+#endif
 
 ClippingHelper::ClippingHelper()
 {
@@ -19,6 +39,9 @@ ClippingHelper::ClippingHelper()
 // low-CPU profile keeps the original PS2 single-precision shortcut.
 bool ClippingHelper::isBoxInFrustum(double d, double d1, double d2, double d3, double d4, double d5)
 {
+#if PLATFORM_PSP
+	return isBoxInFrustumF((float)d, (float)d1, (float)d2, (float)d3, (float)d4, (float)d5);
+#endif
 #if PLATFORM_CONSOLE_LOW
 	using frustum_real_t = float;
 #else
@@ -51,6 +74,9 @@ bool ClippingHelper::isBoxInFrustum(double d, double d1, double d2, double d3, d
 // only the sign of the plane equation is read, never a distance.
 int ClippingHelper::classifyBox(double d, double d1, double d2, double d3, double d4, double d5)
 {
+#if PLATFORM_PSP
+	return classifyBoxF((float)d, (float)d1, (float)d2, (float)d3, (float)d4, (float)d5);
+#endif
 #if PLATFORM_CONSOLE_LOW
 	using frustum_real_t = float;
 #else
@@ -101,8 +127,13 @@ bool ClippingHelper::isBoxInFrustumF(float minX, float minY, float minZ, float m
 		const float px = a > 0.0f ? maxX : minX;
 		const float py = b > 0.0f ? maxY : minY;
 		const float pz = c > 0.0f ? maxZ : minZ;
+#if PLATFORM_PSP
+		if (pspVfpuPlaneDotSign(frustum[i], px, py, pz) <= 0)
+			return false;
+#else
 		if (a * px + b * py + c * pz + frustum[i][3] <= 0.0f)
 			return false;
+#endif
 	}
 	return true;
 }
@@ -115,10 +146,22 @@ int ClippingHelper::classifyBoxF(float minX, float minY, float minZ, float maxX,
 		const float a = frustum[i][0];
 		const float b = frustum[i][1];
 		const float c = frustum[i][2];
-		const float w = frustum[i][3];
 		const float px = a > 0.0f ? maxX : minX;
 		const float py = b > 0.0f ? maxY : minY;
 		const float pz = c > 0.0f ? maxZ : minZ;
+#if PLATFORM_PSP
+		if (pspVfpuPlaneDotSign(frustum[i], px, py, pz) <= 0)
+			return 0;
+		if (fully)
+		{
+			const float nx = a > 0.0f ? minX : maxX;
+			const float ny = b > 0.0f ? minY : maxY;
+			const float nz = c > 0.0f ? minZ : maxZ;
+			if (pspVfpuPlaneDotSign(frustum[i], nx, ny, nz) <= 0)
+				fully = false;
+		}
+#else
+		const float w = frustum[i][3];
 		if (a * px + b * py + c * pz + w <= 0.0f)
 			return 0;
 		if (fully)
@@ -129,6 +172,7 @@ int ClippingHelper::classifyBoxF(float minX, float minY, float minZ, float maxX,
 			if (a * nx + b * ny + c * nz + w <= 0.0f)
 				fully = false;
 		}
+#endif
 	}
 	return fully ? 2 : 1;
 }

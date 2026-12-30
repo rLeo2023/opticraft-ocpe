@@ -15,7 +15,7 @@ class Tessellator;
 // The 3DS reuses the PS2's static-mesh HUD cache for the crosshair/status
 // cluster -- its hotbar stays on the touch panel, so ps2RenderHotbarFrame is
 // never called on CTR (the cache entry it would fill simply stays invalid).
-#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 struct Ps2HudCache;
 #endif
 
@@ -61,7 +61,7 @@ private:
 	// re-tessellating the icon every frame.
 	void renderTouchHotbarSlot(int_t slot, int_t x, int_t y, float_t partialTick);
 #endif
-#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	void ps2RenderHotbarFrame(int_t sw, int_t sh, int_t currentItem);
 	void ps2RenderCrosshair(int_t sw, int_t sh);
 	void ps2RenderPlayerStatusHud(int_t sw, int_t sh);
@@ -114,7 +114,7 @@ private:
 	bool pcLegacyStatusValid;
 	unsigned long long pcLegacyStatusSignature;
 #endif
-#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	Ps2HudCache *ps2HudCache;
 #endif
 #if defined(CTR_PLATFORM)

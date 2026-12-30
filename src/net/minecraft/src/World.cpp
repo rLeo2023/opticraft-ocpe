@@ -62,6 +62,11 @@
 #include "IChunkProvider.h"
 #include "SpawnListEntry.h"
 #include "IProgressUpdate.h"
+#if PLATFORM_PSP
+#include "client/Minecraft.h"
+#include "LoadingScreenRenderer.h"
+#include "platform/RenderAPI.h"
+#endif
 #include "Chunk.h"
 #include "ChunkPosition.h"
 #include "ExtendedBlockStorage.h"
@@ -913,6 +918,13 @@ void World::spawnPlayerWithLoadedChunks(EntityPlayer* entityPlayer)
     }
 }
 
+namespace
+{
+    const World *s_autosaveTrackedWorld = nullptr;
+    int_t s_autosaveTrackedPeriod = -1;
+    int_t s_autosaveTickCounter = 0;
+}
+
 void World::saveWorld(bool flag, IProgressUpdate* progressUpdate)
 {
     if (!chunkProvider->canSave())
@@ -920,9 +932,17 @@ void World::saveWorld(bool flag, IProgressUpdate* progressUpdate)
         return;
     }
     
+    if (s_autosaveTrackedWorld == this)
+    {
+        s_autosaveTickCounter = 0;
+    }
     if (progressUpdate != nullptr)
     {
+#if PLATFORM_PSP
+        progressUpdate->displaySavingString(uiText("Saving world"));
+#else
         progressUpdate->displaySavingString(uiText("Saving level.."));
+#endif
     }
     
     MC_LOG_DEBUG("save", "[world save] saveLevel begin\n");
@@ -3330,7 +3350,7 @@ void World::trackLoadedEntityPointer(Entity *entity)
 #if PLATFORM_PC || PLATFORM_PSP
     if (entity != nullptr)
         loadedEntityPointerSet.insert(entity);
-#elif PLATFORM_PS2
+#elif PLATFORM_PS2 || PLATFORM_PSP
     if (entity != nullptr && !loadedEntityPointerIndexOverflow && !loadedEntityPointerIndex.insert(entity))
         loadedEntityPointerIndexOverflow = true;
 #else
@@ -3343,7 +3363,7 @@ void World::untrackLoadedEntityPointer(Entity *entity)
 #if PLATFORM_PC || PLATFORM_PSP
     if (entity != nullptr)
         loadedEntityPointerSet.erase(entity);
-#elif PLATFORM_PS2
+#elif PLATFORM_PS2 || PLATFORM_PSP
     if (entity != nullptr && !loadedEntityPointerIndexOverflow)
         loadedEntityPointerIndex.erase(entity);
 #else
@@ -3356,7 +3376,7 @@ void World::rebuildLoadedEntityPointerSet() const
 #if PLATFORM_PC || PLATFORM_PSP
     loadedEntityPointerSet.clear();
     loadedEntityPointerSet.insert(loadedEntityList.begin(), loadedEntityList.end());
-#elif PLATFORM_PS2
+#elif PLATFORM_PS2 || PLATFORM_PSP
     loadedEntityPointerIndex.clear();
     loadedEntityPointerIndexOverflow = false;
     for (Entity *entity : loadedEntityList)
@@ -3378,7 +3398,7 @@ bool World::isLoadedEntityPointer(const Entity *entity) const
     if (loadedEntityPointerSet.size() != loadedEntityList.size())
         rebuildLoadedEntityPointerSet();
     return loadedEntityPointerSet.find(entity) != loadedEntityPointerSet.end();
-#elif PLATFORM_PS2
+#elif PLATFORM_PS2 || PLATFORM_PSP
     if (loadedEntityPointerIndexOverflow)
     {
         if (loadedEntityList.size() <= Ps2EntityPointerIndex::kMaxEntries)
@@ -4478,7 +4498,7 @@ bool World::updatingLighting()
             explicit DirtyBatchScope(World *w) : world(w)
             {
                 world->lightingDirtyRegions.begin();
-#ifndef CTR_PLATFORM
+#if !defined(CTR_PLATFORM) && !PLATFORM_PSP
                 floodfillStartUs = PlatformCompat::getMonotonicMicros();
 #endif
             }
@@ -4488,7 +4508,7 @@ bool World::updatingLighting()
                 world->lightingDirtyRegions.end(world);
                 world->markingFromLighting = false;
 
-#if !defined(CTR_PLATFORM) && !PLATFORM_WII
+#if !defined(CTR_PLATFORM) && !PLATFORM_WII && !PLATFORM_PSP
                 if (hadSkyLight)
                 {
                     const uint64_t nowUs = PlatformCompat::getMonotonicMicros();
@@ -4915,7 +4935,12 @@ void World::tick()
         // 1.2.5 attempts hostile spawns every tick but passive/animal spawning only
         // every 400 world ticks. The Beta path called peaceful spawning every tick.
         const bool spawnPeacefulThisTick = spawnPeacefulMobs && (worldInfo->getWorldTime() % 400LL == 0LL);
+#if PLATFORM_PSP
+        if (spawnPeacefulThisTick || (worldInfo->getWorldTime() & 3LL) == 0LL)
+            SpawnerAnimals::performSpawning(this, spawnHostileMobs, spawnPeacefulThisTick);
+#else
         SpawnerAnimals::performSpawning(this, spawnHostileMobs, spawnPeacefulThisTick);
+#endif
 #if PLATFORM_PROFILE_STREAMING && MC_LOG_LEVEL >= 2
         platformProfileMobSpawn(System::nanoTime() - mobSpawnStartNs);
 #endif
@@ -4939,9 +4964,29 @@ void World::tick()
 #if !PLATFORM_DISABLE_RUNTIME_AUTOSAVE
     // autosavePeriod is PLATFORM_AUTOSAVE_PERIOD_TICKS. Keep the platform I/O
     // policy while preserving the vanilla point in the world-tick sequence.
-    if (time % (long)autosavePeriod == 0LL)
+    if (s_autosaveTrackedWorld != this || s_autosaveTrackedPeriod != autosavePeriod)
     {
-#if PLATFORM_RUNTIME_AUTOSAVE_LEVEL_DATA
+        s_autosaveTrackedWorld = this;
+        s_autosaveTrackedPeriod = autosavePeriod;
+        s_autosaveTickCounter = 0;
+    }
+    if (autosavePeriod > 0 && ++s_autosaveTickCounter >= autosavePeriod)
+    {
+        s_autosaveTickCounter = 0;
+#if PLATFORM_PSP
+        renderPspPurgeVboPool();
+        Minecraft *mcInst = Minecraft::getMinecraft();
+        if (mcInst != nullptr && mcInst->loadingScreen != nullptr)
+        {
+            mcInst->loadingScreen->printText(uiText("Saving world"));
+            mcInst->loadingScreen->displayLoadingString(uiText("Saving chunks"));
+            saveWorld(true, mcInst->loadingScreen);
+        }
+        else
+        {
+            saveWorld(false, nullptr);
+        }
+#elif PLATFORM_RUNTIME_AUTOSAVE_LEVEL_DATA
         saveWorld(false, nullptr);
 #else
         chunkProvider->saveChunks(false, nullptr);
@@ -5272,7 +5317,11 @@ void World::updateBlocksAndPlayCaveSounds()
     // visited -- which is fine, because their positions are random within the
     // chunk either way. On PC visitCount == totalChunks, so the factor is 1 and
     // nothing changes.
-    const size_t randomTickScale = (totalChunks + visitCount - 1) / visitCount;
+    size_t randomTickScale = (totalChunks + visitCount - 1) / visitCount;
+#if PLATFORM_PSP
+    if (randomTickScale > 4u)
+        randomTickScale = 4u;
+#endif
 
 #if PLATFORM_RANDOM_TICK_PROFILE_INTERVAL > 0
     // Per-branch attribution. slowTick can only ever name the whole phase, so a

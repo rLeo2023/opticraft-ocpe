@@ -12,6 +12,12 @@
 #include <algorithm>
 #include <atomic>
 #include <new>
+#elif defined(PSP_PLATFORM)
+#include <pspthreadman.h>
+#include <pspsysmem.h>
+#include <algorithm>
+#include <cstdio>
+#include <new>
 #else
 #include <thread>
 #include <functional>
@@ -342,6 +348,174 @@ void PlatformThread::setSecondaryCoreAvailable(bool available)
 {
     g_ctrSecondaryCoreAvailable.store(available, std::memory_order_release);
 }
+
+#elif defined(PSP_PLATFORM)
+
+extern "C" int pspThreadLastErr = 0;
+extern "C" const char* pspThreadLastStage = "";
+
+namespace
+{
+struct PspThreadStartContext
+{
+    PlatformThread::Entry entry = nullptr;
+    void* argument = nullptr;
+    SceUID doneSema = -1;
+};
+
+int pspPlatformThreadEntry(SceSize, void* argp)
+{
+    PspThreadStartContext* context = nullptr;
+    if (argp != nullptr)
+        context = *static_cast<PspThreadStartContext**>(argp);
+    if (context != nullptr && context->entry != nullptr)
+    {
+        try
+        {
+            context->entry(context->argument);
+        }
+        catch (...)
+        {
+        }
+    }
+    if (context != nullptr && context->doneSema >= 0)
+        sceKernelSignalSema(context->doneSema, 1);
+    return sceKernelExitThread(0);
+}
+}
+
+struct PlatformThread::Impl
+{
+    SceUID threadId = -1;
+    SceUID doneSema = -1;
+    PspThreadStartContext* context = nullptr;
+};
+
+PlatformThread::PlatformThread() : impl_(new (std::nothrow) Impl()) {}
+
+PlatformThread::~PlatformThread()
+{
+    if (!impl_)
+        return;
+    if (joinable() && !isCurrent())
+        join();
+    delete impl_;
+}
+
+bool PlatformThread::start(Entry entry, void* argument, std::size_t stackSize,
+                           int priority, std::uintptr_t affinityMask)
+{
+    if (!impl_ || !entry || joinable())
+        return false;
+    (void)affinityMask;
+
+    const int actualStack = static_cast<int>(std::max<std::size_t>(stackSize, 16 * 1024));
+    const int pspPrio = std::clamp(priority, 24, 96);
+
+    const SceUID doneSema = sceKernelCreateSema("oc_thr_done", 0, 0, 1, nullptr);
+    if (doneSema < 0)
+    {
+        pspThreadLastStage = "sema";
+        pspThreadLastErr = doneSema;
+        return false;
+    }
+
+    PspThreadStartContext* context = new (std::nothrow) PspThreadStartContext();
+    if (!context)
+    {
+        pspThreadLastStage = "ctx";
+        pspThreadLastErr = -1;
+        sceKernelDeleteSema(doneSema);
+        return false;
+    }
+    context->entry = entry;
+    context->argument = argument;
+    context->doneSema = doneSema;
+
+    SceUID thid = sceKernelCreateThread(
+        "oc_worker",
+        pspPlatformThreadEntry,
+        pspPrio,
+        actualStack,
+        PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU,
+        nullptr);
+    if (thid == static_cast<SceUID>(0x80020190) && actualStack > 16 * 1024)
+    {
+        thid = sceKernelCreateThread(
+            "oc_worker",
+            pspPlatformThreadEntry,
+            pspPrio,
+            16 * 1024,
+            PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU,
+            nullptr);
+    }
+    if (thid < 0)
+    {
+        pspThreadLastStage = "create";
+        pspThreadLastErr = thid;
+        if (FILE* f = std::fopen("wifi_diag.txt", "a"))
+        {
+            std::fprintf(f, "[thr_fail] err=0x%08X req=%d totalFree=%u maxFree=%u\n",
+                         static_cast<unsigned int>(thid), actualStack,
+                         static_cast<unsigned int>(sceKernelTotalFreeMemSize()),
+                         static_cast<unsigned int>(sceKernelMaxFreeMemSize()));
+            std::fflush(f);
+            std::fclose(f);
+        }
+        delete context;
+        sceKernelDeleteSema(doneSema);
+        return false;
+    }
+
+    const int startRet = sceKernelStartThread(thid, sizeof(context), &context);
+    if (startRet < 0)
+    {
+        pspThreadLastStage = "start";
+        pspThreadLastErr = startRet;
+        sceKernelDeleteThread(thid);
+        delete context;
+        sceKernelDeleteSema(doneSema);
+        return false;
+    }
+
+    impl_->threadId = thid;
+    impl_->doneSema = doneSema;
+    impl_->context = context;
+    return true;
+}
+
+void PlatformThread::join()
+{
+    if (!impl_ || !joinable() || isCurrent())
+        return;
+    if (impl_->doneSema >= 0)
+        sceKernelWaitSema(impl_->doneSema, 1, nullptr);
+    sceKernelWaitThreadEnd(impl_->threadId, nullptr);
+    sceKernelDeleteThread(impl_->threadId);
+    if (impl_->doneSema >= 0)
+        sceKernelDeleteSema(impl_->doneSema);
+    delete impl_->context;
+    impl_->threadId = -1;
+    impl_->doneSema = -1;
+    impl_->context = nullptr;
+}
+
+bool PlatformThread::joinable() const
+{
+    return impl_ != nullptr && impl_->threadId >= 0;
+}
+
+bool PlatformThread::isCurrent() const
+{
+    return joinable() && impl_->threadId == sceKernelGetThreadId();
+}
+
+std::uintptr_t PlatformThread::currentId()
+{
+    return static_cast<std::uintptr_t>(sceKernelGetThreadId());
+}
+
+void PlatformThread::setSecondaryCoreAvailable(bool) {}
 
 #else
 struct PlatformThread::Impl { std::thread thread; };

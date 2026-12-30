@@ -416,6 +416,7 @@ namespace PspPadState
     {
         s_cursorX = std::max(0, std::min(480, x));
         s_cursorY = std::max(0, std::min(272, y));
+        lwjgl::Mouse::setCursorPosition(s_cursorX, 272 - s_cursorY - 1);
     }
 
     bool isMenuPointerActive()

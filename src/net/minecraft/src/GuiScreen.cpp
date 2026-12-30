@@ -165,6 +165,7 @@ GuiScreen::GuiScreen()
 	, guiParticles(nullptr)
 	, selectedButton(nullptr)
 	, keyboardSelectedControlIndex(-1)
+	, lastHoveredControlIndex(-1)
 	, focusedTextField(nullptr)
 	, m_ownerPlayerIndex(-1)
 {
@@ -218,9 +219,24 @@ void GuiScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partialTick)
 		menuPointerHoverSuppressed(mc, this);
 	const int_t effectiveMouseX = suppressPointerInput || suppressMouseHover ? -10000 : mouseX;
 	const int_t effectiveMouseY = suppressPointerInput || suppressMouseHover ? -10000 : mouseY;
+	int_t hoveredIdx = -1;
 	for (int_t i = 0; i < (int_t)controlList.size(); i++)
 	{
-		controlList[i]->drawButton(mc, effectiveMouseX, effectiveMouseY);
+		GuiButton *btn = controlList[i];
+		btn->drawButton(mc, effectiveMouseX, effectiveMouseY);
+		if (hoveredIdx < 0 && effectiveMouseX > -9999 && btn != nullptr && btn->enabled && btn->enabled2 &&
+			effectiveMouseX >= btn->xPosition && effectiveMouseY >= btn->yPosition &&
+			effectiveMouseX < btn->xPosition + btn->getButtonWidth() &&
+			effectiveMouseY < btn->yPosition + btn->getButtonHeight())
+		{
+			hoveredIdx = i;
+		}
+	}
+	if (hoveredIdx != lastHoveredControlIndex)
+	{
+		if (hoveredIdx >= 0 && lastHoveredControlIndex != -2 && mc != nullptr && mc->sndManager != nullptr)
+			mc->sndManager->playSoundFX("random.focus", 1.0f, 1.0f);
+		lastHoveredControlIndex = hoveredIdx;
 	}
 
 #if PLATFORM_SOFTWARE_CURSOR && !PLATFORM_PSP
@@ -366,6 +382,7 @@ void GuiScreen::setWorldAndResolution(Minecraft *minecraft, int_t w, int_t h)
 	// una accion que reconstruye la pantalla, p.ej. togglear una opcion). Anularlo.
 	selectedButton = nullptr;
 	keyboardSelectedControlIndex = -1;
+	lastHoveredControlIndex = -2;
 	focusedTextField = nullptr;
 	for (GuiButton *btn : controlList)
 		delete btn;
@@ -376,6 +393,7 @@ void GuiScreen::setWorldAndResolution(Minecraft *minecraft, int_t w, int_t h)
 void GuiScreen::clearControlList()
 {
 	selectedButton = nullptr;
+	lastHoveredControlIndex = -2;
 	for (GuiButton *button : controlList)
 		delete button;
 	controlList.clear();
@@ -573,9 +591,12 @@ bool GuiScreen::moveKeyboardSelection(int_t direction)
 		GuiButton *button = controlList[index];
 		if (button != nullptr && button->enabled && button->enabled2)
 		{
+			const int_t prevIndex = keyboardSelectedControlIndex;
 			keyboardSelectedControlIndex = index;
 			syncKeyboardSelection();
 			moveMenuCursorToKeyboardSelection();
+			if (index != prevIndex && mc != nullptr && mc->sndManager != nullptr)
+				mc->sndManager->playSoundFX("random.focus", 1.0f, 1.0f);
 			return true;
 		}
 	}
@@ -629,6 +650,8 @@ bool GuiScreen::adjustKeyboardSelection(int_t direction)
 	if (button == nullptr || !button->enabled || !button->enabled2)
 		return false;
 	const bool adjusted = button->adjustKeyboard(mc, direction);
+	if (adjusted && mc != nullptr && mc->sndManager != nullptr)
+		mc->sndManager->playSoundFX("random.focus", 1.0f, 1.0f);
 	moveMenuCursorToKeyboardSelection();
 	return adjusted;
 }

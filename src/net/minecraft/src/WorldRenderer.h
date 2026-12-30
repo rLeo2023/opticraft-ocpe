@@ -60,6 +60,8 @@ public:
 #if PLATFORM_PSP
 	bool isTerrainBuildInProgress() const;
 	void pspCancelIncrementalBuild();
+	bool pspHoldsRecordedTerrain() const { return isInitialized && (!_skipRenderPass[0] || !_skipRenderPass[1]); }
+	void pspEvictDisplayLists();
 	bool lastTerrainBuildStepDidWork() const { return pspLastStepDidWork; }
 	bool pspLastStepDidWork = false;
 #elif defined(WII_PLATFORM) || defined(PS2_PLATFORM) || PLATFORM_PC_LEGACY || PLATFORM_3DS
@@ -88,6 +90,8 @@ public:
 	std::array<std::uint8_t, 6> pspSectionConn{{0x3f, 0x3f, 0x3f, 0x3f, 0x3f, 0x3f}};
 	bool pspCpuVisible = true;
 	bool pspDepthOccluded = false;
+	bool pspPass0NeedsAlphaTest = true;
+	bool pspPass0HasNonLeafAlphaTest = true;
 	std::uint32_t pspOccluders[24] = {};
 	std::uint8_t pspOccluderCount = 0;
 #endif

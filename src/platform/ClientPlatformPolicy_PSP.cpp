@@ -5,9 +5,12 @@
 #include "net/minecraft/src/GameSettings.h"
 #include "net/minecraft/src/RenderEngine.h"
 #include "net/minecraft/src/legacy/LegacyUiTexture.h"
+#include "net/minecraft/src/NewFeatures.h"
 #include "platform/Log.h"
 #include "platform/Resources.h"
 #include "psp/system/PspBootstrap.h"
+#include "net/minecraft/src/ExtendedBlockStorage.h"
+#include "platform/RenderAPI.h"
 
 namespace ClientPlatformPolicy
 {
@@ -67,8 +70,19 @@ void releaseWorldEntryAssets(RenderEngine* renderEngine)
     renderEngine->releaseTexture("/title/mclogo.png");
     renderEngine->releaseTexture("/title/mojang.png");
     renderEngine->releaseTexture("/title/black.png");
+    renderEngine->releaseTexture("/legacy/scroll_down.png");
+    renderEngine->releaseTexture("/legacy/tick.png");
+    renderEngine->releaseTexture("/legacy/tickbox.png");
+    renderEngine->releaseTexture("/legacy/tickbox_hovered.png");
+    LegacyUiTexture::releaseWithPrefix(renderEngine, "/legacy/");
+    renderEngine->releaseTexturesWithPrefix("/legacy/");
+    renderEngine->releaseTexturesWithPrefix("/title/");
+    renderEngine->releaseTexturesWithPrefix("/gui/newmainmenu/");
+    if (NewFeatures::available() && !NewFeatures::enabledForCurrentWorld())
+        NewFeatures::releaseTextures(renderEngine);
 
     renderEngine->clearDecodedTextureCache();
+    renderPspPurgeVboPool();
 }
 
 void releaseWorldExitAssets(RenderEngine* renderEngine)
@@ -88,12 +102,15 @@ void releaseWorldExitAssets(RenderEngine* renderEngine)
         "/gui/allitems.png", "/gui/container.png", "/gui/crafting.png",
         "/gui/inventory.png", "/gui/furnace.png", "/gui/enchant.png",
         "/gui/alchemy.png", "/gui/trap.png", "/gui/particles.png",
-        "/gui/slot.png"
+        "/gui/slot.png", "/gui/gui.png", "/particles.png"
     };
     for (const char* path : kScreens)
         renderEngine->releaseTexture(path);
 
+    if (NewFeatures::available())
+        NewFeatures::releaseTextures(renderEngine);
     renderEngine->clearDecodedTextureCache();
+    ExtendedBlockStorage::purgePool();
 }
 
 

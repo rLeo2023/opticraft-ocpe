@@ -39,20 +39,8 @@ GuiCreateWorld::GuiCreateWorld(GuiScreen *parent)
     , newFeaturesButton(nullptr)
     , worldTypeButton(nullptr)
     , worldSizeButton(nullptr)
-    , limitedWorld(
-#if PLATFORM_PSP
-        !PspBootstrap::isSlimRam()
-#else
-        false
-#endif
-    )
-    , worldSizeType(
-#if PLATFORM_PSP
-        (PspBootstrap::isSlimRam() ? 0 : 1)
-#else
-        0
-#endif
-    )
+    , limitedWorld(false)
+    , worldSizeType(0)
     , seed("")
     , localizedNewWorldText(StatCollector::translateToLocal("selectWorld.newWorld"))
     , worldTypeIndex(0)
@@ -67,23 +55,26 @@ GuiCreateWorld::~GuiCreateWorld()
 
 void GuiCreateWorld::updateScreen()
 {
-    textboxWorldName->updateCursorCounter();
-    textboxSeed->updateCursorCounter();
-    // The console software keyboard fills the focused field without key
-    // events, so keyTyped()'s per-character sync is not guaranteed to run
-    // for the text it leaves behind. Re-derive the members and the Create
-    // button here instead; the folder-name recompute stays behind a change
-    // check because updateFolderName() scans the save directory.
+    if (textboxWorldName != nullptr)
+        textboxWorldName->updateCursorCounter();
+    if (textboxSeed != nullptr)
+        textboxSeed->updateCursorCounter();
+    if (textboxWorldName == nullptr)
+        return;
     const std::string worldName = textboxWorldName->getText();
-    controlList[0]->enabled = !worldName.empty();
+    if (!controlList.empty() && controlList[0] != nullptr)
+        controlList[0]->enabled = !worldName.empty();
     if (worldName != localizedNewWorldText)
     {
         localizedNewWorldText = worldName;
         updateFolderName();
     }
-    const std::string seedText = textboxSeed->getText();
-    if (seedText != seed)
-        seed = seedText;
+    if (textboxSeed != nullptr)
+    {
+        const std::string seedText = textboxSeed->getText();
+        if (seedText != seed)
+            seed = seedText;
+    }
 }
 
 void GuiCreateWorld::initGui()
@@ -93,34 +84,46 @@ void GuiCreateWorld::initGui()
     lwjgl::Keyboard::enableRepeatEvents(true);
     controlList.clear();
 
-    controlList.push_back(new GuiButton(0, width / 2 - 155, height - 28, 150, 20,
+    const bool compact = (height < 210);
+    const int_t btnH = compact ? 16 : 20;
+    const int_t halfW = compact ? std::min<int_t>(112, width / 2 - 8) : 150;
+    const int_t midW = compact ? std::min<int_t>(160, width - 20) : 150;
+    const int_t yBox = compact ? 24 : 60;
+    const int_t yRow1 = compact ? 48 : 100;
+    const int_t yRow2 = compact ? 68 : 125;
+    const int_t yRow3 = compact ? 88 : 147;
+    const int_t yMore = compact ? 92 : 172;
+    const int_t yFooter = compact ? (height - 20) : (height - 28);
+
+    controlList.push_back(new GuiButton(0, width / 2 - halfW - 3, yFooter, halfW, btnH,
         tr->translateKey("selectWorld.create")));
-    controlList.push_back(new GuiButton(1, width / 2 + 5, height - 28, 150, 20,
+    controlList.push_back(new GuiButton(1, width / 2 + 3, yFooter, halfW, btnH,
         tr->translateKey("gui.cancel")));
-    controlList.push_back(gameModeButton = new GuiButton(2, width / 2 - 75, 100, 150, 20,
+    controlList.push_back(gameModeButton = new GuiButton(2, width / 2 - midW / 2, yRow1, midW, btnH,
         tr->translateKey("selectWorld.gameMode")));
-    controlList.push_back(moreWorldOptionsButton = new GuiButton(3, width / 2 - 75, 172, 150, 20,
+    controlList.push_back(moreWorldOptionsButton = new GuiButton(3, width / 2 - midW / 2, yMore, midW, btnH,
         tr->translateKey("selectWorld.moreWorldOptions")));
-    controlList.push_back(generateStructuresButton = new GuiButton(4, width / 2 - 155, 100, 150, 20,
+    controlList.push_back(generateStructuresButton = new GuiButton(4, width / 2 - halfW - 3, yRow1, halfW, btnH,
         tr->translateKey("selectWorld.mapFeatures")));
     generateStructuresButton->enabled2 = false;
-    controlList.push_back(newFeaturesButton = new GuiButton(8, width / 2 - 75, 147, 150, 20,
+    controlList.push_back(newFeaturesButton = new GuiButton(8, width / 2 - midW / 2, yRow3, midW, btnH,
         "New features: OFF"));
     newFeaturesButton->enabled = NewFeatures::available();
     newFeaturesButton->enabled2 = false;
-    controlList.push_back(worldTypeButton = new GuiButton(5, width / 2 + 5, 100, 150, 20,
+    controlList.push_back(worldTypeButton = new GuiButton(5, width / 2 + 3, yRow1, halfW, btnH,
         tr->translateKey("selectWorld.mapType")));
     worldTypeButton->enabled2 = false;
-    controlList.push_back(worldSizeButton = new GuiButton(7, width / 2 - 75, 125, 150, 20, ""));
+    controlList.push_back(worldSizeButton = new GuiButton(7, width / 2 - midW / 2, yRow2, midW, btnH, ""));
     worldSizeButton->enabled2 = false;
 
+    const int_t fieldW = compact ? std::min<int_t>(180, width - 24) : 200;
     delete textboxWorldName;
-    textboxWorldName = new GuiTextField(this, fontRenderer, width / 2 - 100, 60, 200, 20, "");
+    textboxWorldName = new GuiTextField(this, fontRenderer, width / 2 - fieldW / 2, yBox, fieldW, btnH, "");
     textboxWorldName->setFocused(true);
     textboxWorldName->setText(localizedNewWorldText);
 
     delete textboxSeed;
-    textboxSeed = new GuiTextField(this, fontRenderer, width / 2 - 100, 60, 200, 20, "");
+    textboxSeed = new GuiTextField(this, fontRenderer, width / 2 - fieldW / 2, yBox, fieldW, btnH, "");
     textboxSeed->setText(seed);
 
     updateFolderName();
@@ -129,12 +132,15 @@ void GuiCreateWorld::initGui()
 
 void GuiCreateWorld::updateFolderName()
 {
+    if (textboxWorldName == nullptr)
+        return;
     folderName = String::trimJava(textboxWorldName->getText());
     for (char c : ChatAllowedCharacters::allowedCharactersArray)
         std::replace(folderName.begin(), folderName.end(), c, '_');
     if (MathHelper::stringNullOrLengthZero(folderName))
         folderName = "World";
-    folderName = generateUnusedFolderName(mc->getSaveLoader(), folderName);
+    if (mc != nullptr && mc->getSaveLoader() != nullptr)
+        folderName = generateUnusedFolderName(mc->getSaveLoader(), folderName);
 }
 
 void GuiCreateWorld::updateButtonText()
@@ -205,6 +211,8 @@ std::string GuiCreateWorld::generateUnusedFolderName(ISaveFormat *fmt, const std
         ++pos;
     }
 
+    if (fmt == nullptr)
+        return result;
     while (true)
     {
         WorldInfo *info = fmt->getWorldInfo(result);
@@ -292,18 +300,9 @@ void GuiCreateWorld::actionPerformed(GuiButton *button)
     }
     else if (button->id == 7)
     {
-#if PLATFORM_PSP
-        if (PspBootstrap::isSlimRam())
-        {
-            worldSizeType = (worldSizeType + 1) % 3;
-            limitedWorld = (worldSizeType != 0);
-            updateButtonText();
-        }
-#else
         worldSizeType = (worldSizeType + 1) % 3;
         limitedWorld = (worldSizeType != 0);
         updateButtonText();
-#endif
     }
     else if (button->id == 2)
     {

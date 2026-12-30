@@ -43,6 +43,8 @@ enum LegacyVideoButtonId
     BUTTON_LOCK_30FPS = 314,
     BUTTON_PSP_NEXT_PAGE = 315,
     BUTTON_PSP_PREV_PAGE = 316,
+    BUTTON_RAIN_SNOW = 317,
+    BUTTON_STARS = 318,
     BUTTON_DONE = 399
 };
 
@@ -55,7 +57,7 @@ LegacyVideoOptions::LegacyVideoOptions(GuiScreen *parent, GameSettings *settings
       viewBobbingCheckbox(nullptr), cloudsCheckbox(nullptr), fogCheckbox(nullptr),
       deflickerCheckbox(nullptr), lock30FpsCheckbox(nullptr),
 #if PLATFORM_PSP
-      pspPage(0),
+      rainSnowCheckbox(nullptr), starsCheckbox(nullptr), pspPage(0),
 #endif
       videoResetFeedbackTicks(0)
 {
@@ -107,9 +109,13 @@ void LegacyVideoOptions::initGui()
         pocketOptimizationsCheckbox = nullptr;
         graphicsCheckbox = nullptr;
 
-        lock30FpsCheckbox = new LegacyOptionCheckbox(BUTTON_LOCK_30FPS, x, legacyLayout.rowY(row++), w, h,
+        const int_t topRowY = legacyLayout.rowY(row++);
+        lock30FpsCheckbox = new LegacyOptionCheckbox(BUTTON_LOCK_30FPS, x, topRowY, halfW, h,
             uiText("Lock 30 FPS"), settings->pspLock30Fps);
+        starsCheckbox = new LegacyOptionCheckbox(BUTTON_STARS, x + halfW + splitGap, topRowY, rightW, h,
+            uiText("Stars"), settings->ofStars);
         controlList.push_back(lock30FpsCheckbox);
+        controlList.push_back(starsCheckbox);
 
         const int_t lightRowY = legacyLayout.rowY(row++);
         smoothLightingCheckbox = new LegacyOptionCheckbox(BUTTON_SMOOTH_LIGHTING, x, lightRowY, halfW, h,
@@ -119,9 +125,13 @@ void LegacyVideoOptions::initGui()
         controlList.push_back(smoothLightingCheckbox);
         controlList.push_back(dynamicLightsCheckbox);
 
-        viewBobbingCheckbox = new LegacyOptionCheckbox(BUTTON_VIEW_BOBBING, x, legacyLayout.rowY(row++), w, h,
+        const int_t bobRainRowY = legacyLayout.rowY(row++);
+        viewBobbingCheckbox = new LegacyOptionCheckbox(BUTTON_VIEW_BOBBING, x, bobRainRowY, halfW, h,
             uiText("View Bobbing"), settings->viewBobbing);
+        rainSnowCheckbox = new LegacyOptionCheckbox(BUTTON_RAIN_SNOW, x + halfW + splitGap, bobRainRowY, rightW, h,
+            uiText("Rain & Snow"), settings->ofRain != 3);
         controlList.push_back(viewBobbingCheckbox);
+        controlList.push_back(rainSnowCheckbox);
 
         const int_t toggleRowY = legacyLayout.rowY(row++);
         cloudsCheckbox = new LegacyOptionCheckbox(BUTTON_CLOUDS, x, toggleRowY, halfW, h,
@@ -150,6 +160,8 @@ void LegacyVideoOptions::initGui()
         viewBobbingCheckbox = nullptr;
         cloudsCheckbox = nullptr;
         fogCheckbox = nullptr;
+        rainSnowCheckbox = nullptr;
+        starsCheckbox = nullptr;
 
         controlList.push_back(new LegacyOptionSlider(100, x, legacyLayout.rowY(row++), w, h,
             settings, EnumOptions::MUSIC));
@@ -275,6 +287,12 @@ void LegacyVideoOptions::syncCheckboxes()
         deflickerCheckbox->setChecked(settings->wiiDeflicker);
     if (lock30FpsCheckbox != nullptr)
         lock30FpsCheckbox->setChecked(settings->pspLock30Fps);
+#if PLATFORM_PSP
+    if (rainSnowCheckbox != nullptr)
+        rainSnowCheckbox->setChecked(settings->ofRain != 3);
+    if (starsCheckbox != nullptr)
+        starsCheckbox->setChecked(settings->ofStars);
+#endif
 }
 
 void LegacyVideoOptions::actionPerformed(GuiButton *button)
@@ -332,6 +350,16 @@ void LegacyVideoOptions::actionPerformed(GuiButton *button)
     case BUTTON_LOCK_30FPS:
         settings->pspLock30Fps = !settings->pspLock30Fps;
         renderPspSetLock30Fps(settings->pspLock30Fps);
+        settings->saveOptions();
+        syncCheckboxes();
+        return;
+    case BUTTON_RAIN_SNOW:
+        settings->ofRain = (settings->ofRain == 3) ? 1 : 3;
+        settings->saveOptions();
+        syncCheckboxes();
+        return;
+    case BUTTON_STARS:
+        settings->ofStars = !settings->ofStars;
         settings->saveOptions();
         syncCheckboxes();
         return;

@@ -978,22 +978,24 @@ bool convertChunkSections(uint16_t bitmask, const uint8_t *data, std::size_t len
 	if (len != expected)
 		return false;
 
-	// Decode ids into scratch; metadata packs straight to nibbles.
-	static uint16_t scratchIds[16][4096];
-	static uint8_t scratchMetas[16][2048];
+	// Decode ids into on-demand scratch (avoids 162 KB permanent BSS on 32 MB consoles).
+	std::vector<uint16_t> scratchIds(static_cast<std::size_t>(presentCount) * 4096u);
+	std::vector<uint8_t> scratchMetas(static_cast<std::size_t>(presentCount) * kNibblePlane);
 	for (int k = 0; k < presentCount; k++)
 	{
 		const uint8_t *blocks = data + static_cast<std::size_t>(k) * kBlockPlane;
+		uint16_t *ids = scratchIds.data() + static_cast<std::size_t>(k) * 4096u;
+		uint8_t *metas = scratchMetas.data() + static_cast<std::size_t>(k) * kNibblePlane;
 		for (int i = 0; i < 4096; i++)
 		{
 			const uint16_t v = static_cast<uint16_t>(
 			    blocks[i * 2] | (static_cast<uint16_t>(blocks[i * 2 + 1]) << 8));
-			scratchIds[k][i] = static_cast<uint16_t>(v >> 4);
+			ids[i] = static_cast<uint16_t>(v >> 4);
 			const uint8_t meta = static_cast<uint8_t>(v & 0xF);
 			if (i & 1)
-				scratchMetas[k][i >> 1] |= static_cast<uint8_t>(meta << 4);
+				metas[i >> 1] |= static_cast<uint8_t>(meta << 4);
 			else
-				scratchMetas[k][i >> 1] = meta;
+				metas[i >> 1] = meta;
 		}
 	}
 
@@ -1004,10 +1006,13 @@ bool convertChunkSections(uint16_t bitmask, const uint8_t *data, std::size_t len
 	// metadata arrays, block light, sky light, then the Add arrays.
 	Writer raw;
 	for (int k = 0; k < presentCount; k++)
+	{
+		const uint16_t *ids = scratchIds.data() + static_cast<std::size_t>(k) * 4096u;
 		for (int i = 0; i < 4096; i++)
-			raw.u8(static_cast<uint8_t>(scratchIds[k][i] & 0xFF));
+			raw.u8(static_cast<uint8_t>(ids[i] & 0xFF));
+	}
 	for (int k = 0; k < presentCount; k++)
-		raw.raw(scratchMetas[k], kNibblePlane);
+		raw.raw(scratchMetas.data() + static_cast<std::size_t>(k) * kNibblePlane, kNibblePlane);
 	for (int k = 0; k < presentCount; k++)
 		raw.raw(data + lightBase + static_cast<std::size_t>(k) * kNibblePlane, kNibblePlane);
 	for (int k = 0; k < presentCount; k++)
@@ -1018,13 +1023,14 @@ bool convertChunkSections(uint16_t bitmask, const uint8_t *data, std::size_t len
 			for (std::size_t i = 0; i < kNibblePlane; i++)
 				raw.u8(0xFF);
 	}
-	static uint8_t scratchAdd[2048];
+	uint8_t scratchAdd[2048];
 	uint16_t add = 0;
 	for (int k = 0; k < presentCount; k++)
 	{
+		const uint16_t *ids = scratchIds.data() + static_cast<std::size_t>(k) * 4096u;
 		bool anyHigh = false;
 		for (int i = 0; i < 4096; i++)
-			if (scratchIds[k][i] > 255)
+			if (ids[i] > 255)
 			{
 				anyHigh = true;
 				break;
@@ -1034,7 +1040,7 @@ bool convertChunkSections(uint16_t bitmask, const uint8_t *data, std::size_t len
 		add |= static_cast<uint16_t>(1u << present[k]);
 		for (int i = 0; i < 4096; i++)
 		{
-			const uint8_t hi = static_cast<uint8_t>((scratchIds[k][i] >> 8) & 0xF);
+			const uint8_t hi = static_cast<uint8_t>((ids[i] >> 8) & 0xF);
 			if (i & 1)
 				scratchAdd[i >> 1] |= static_cast<uint8_t>(hi << 4);
 			else
@@ -1172,7 +1178,11 @@ bool translateServerbound(Session189 &s, uint8_t nativeId,
 		if (!c.ok || c.left != 0)
 			return false;
 		{
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+			std::lock_guard<PlatformMutex> guard(s.posMutex);
+#else
 			std::lock_guard<std::mutex> guard(s.posMutex);
+#endif
 			s.posX = x;
 			s.posY = y;
 			s.posZ = z;
@@ -1192,7 +1202,11 @@ bool translateServerbound(Session189 &s, uint8_t nativeId,
 		if (!c.ok || c.left != 0)
 			return false;
 		{
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+			std::lock_guard<PlatformMutex> guard(s.posMutex);
+#else
 			std::lock_guard<std::mutex> guard(s.posMutex);
+#endif
 			s.yaw = yaw;
 			s.pitch = pitch;
 		}
@@ -1213,7 +1227,11 @@ bool translateServerbound(Session189 &s, uint8_t nativeId,
 		if (!c.ok || c.left != 0)
 			return false;
 		{
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+			std::lock_guard<PlatformMutex> guard(s.posMutex);
+#else
 			std::lock_guard<std::mutex> guard(s.posMutex);
+#endif
 			s.posX = x;
 			s.posY = y;
 			s.posZ = z;
@@ -2291,7 +2309,11 @@ void translateClientbound(Session189 &s, uint32_t id189,
 		if (!c.ok)
 			return;
 		{
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+			std::lock_guard<PlatformMutex> guard(s.posMutex);
+#else
 			std::lock_guard<std::mutex> guard(s.posMutex);
+#endif
 			if (flags & 0x01)
 				x += s.posX;
 			if (flags & 0x02)

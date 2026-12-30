@@ -10,6 +10,7 @@ public:
 	static void setGrassBiomeColorizer(const std::vector<int_t> &ai);
 	static int_t getGrassColor(double d, double d1);
 	static int_t getGrassColorByIndex(int_t index);
+	static const std::vector<int_t> &getBuffer() { return grassBuffer; }
 
 private:
 	static std::vector<int_t> grassBuffer;

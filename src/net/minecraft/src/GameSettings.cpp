@@ -231,7 +231,11 @@ void GameSettings::setDefaults()
     ofRain = 0;
     ofWater = 0;
     ofBetterGrass = 3;
+#if PLATFORM_PSP
+    ofAutoSaveTicks = 6000;
+#else
     ofAutoSaveTicks = 4000;
+#endif
     ofFastDebugInfo = false;
     ofWeather = true;
     ofSky = true;
@@ -568,7 +572,7 @@ void GameSettings::setOptionFloatValue(const EnumOptions *enumoptions, float f)
         const int_t minRenderDistance = platformViewDistanceMinFineBlocks();
         const int_t maxRenderDistance = Config::getMaxRenderDistanceFine();
         const int_t step = platformViewDistanceFineStepBlocks();
-        #if PLATFORM_PS2
+        #if PLATFORM_PS2 || PLATFORM_PSP
         // The PS2 ladder is a row of rungs (Ps2CoreTuning.h). Quantize the
         // knob position by rung so each slice of the track owns one --
         // truncating the knob position onto the 16-block grid would leave the
@@ -675,6 +679,10 @@ void GameSettings::setOptionValue(const EnumOptions *enumoptions, int_t i)
     }
     if (enumoptions == EnumOptions::GUI_SCALE)
     {
+#if PLATFORM_PSP
+        guiScale = (guiScale + i) & 3;
+        legacyGuiScaleRestore = legacyUiClampGuiScale(guiScale);
+#else
         if (legacyUI)
         {
             guiScale = legacyUiLargeGuiScale();
@@ -685,6 +693,7 @@ void GameSettings::setOptionValue(const EnumOptions *enumoptions, int_t i)
             guiScale = (guiScale + i) & 3;
             legacyGuiScaleRestore = legacyUiClampGuiScale(guiScale);
         }
+#endif
     }
     if (enumoptions == EnumOptions::PARTICLES)
         particleSetting = (particleSetting + i + 3) % 3;
@@ -894,9 +903,30 @@ void GameSettings::setOptionValue(const EnumOptions *enumoptions, int_t i)
         ofFastDebugInfo = !ofFastDebugInfo;
     if (enumoptions == EnumOptions::AUTOSAVE_TICKS)
     {
+#if PLATFORM_PSP
+        static const int_t kPspStops[] = { 0, 3600, 6000, 12000, 18000 };
+        int_t nextIdx = 0;
+        for (int_t idx = 0; idx < 5; ++idx)
+        {
+            if (ofAutoSaveTicks == kPspStops[idx])
+            {
+                nextIdx = (idx + 1) % 5;
+                break;
+            }
+            if (ofAutoSaveTicks < kPspStops[idx])
+            {
+                nextIdx = idx;
+                break;
+            }
+        }
+        ofAutoSaveTicks = kPspStops[nextIdx];
+        if (mc != nullptr && mc->theWorld != nullptr)
+            mc->theWorld->setAutosavePeriod(ofAutoSaveTicks);
+#else
         ofAutoSaveTicks *= 10;
         if (ofAutoSaveTicks > 40000)
             ofAutoSaveTicks = 40;
+#endif
     }
     if (enumoptions == EnumOptions::BETTER_GRASS)
     {
@@ -1329,6 +1359,17 @@ std::string GameSettings::getKeyBinding(const EnumOptions *enumoptions)
         return s + (ofFastDebugInfo ? uiText("ON") : uiText("OFF"));
     if (enumoptions == EnumOptions::AUTOSAVE_TICKS)
     {
+#if PLATFORM_PSP
+        if (ofAutoSaveTicks <= 0)
+            return s + uiText("OFF");
+        if (ofAutoSaveTicks <= 3600)
+            return s + "3 min";
+        if (ofAutoSaveTicks <= 6000)
+            return s + "5 min";
+        if (ofAutoSaveTicks <= 12000)
+            return s + "10 min";
+        return s + "15 min";
+#else
         if (ofAutoSaveTicks <= 40)
             return s + "Default (2s)";
         if (ofAutoSaveTicks <= 400)
@@ -1336,6 +1377,7 @@ std::string GameSettings::getKeyBinding(const EnumOptions *enumoptions)
         if (ofAutoSaveTicks <= 4000)
             return s + "3min";
         return s + "30min";
+#endif
     }
     if (enumoptions == EnumOptions::BETTER_GRASS)
     {

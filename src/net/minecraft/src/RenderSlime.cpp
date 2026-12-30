@@ -62,11 +62,21 @@ int RenderSlime::renderSlimePassModel(EntitySlime* entitySlime, int i, float)
         renderEnable(RenderCapability::Normalize);
         renderEnable(RenderCapability::Blend);
         renderBlendFunc(RenderBlendFactor::SrcAlpha, RenderBlendFactor::OneMinusSrcAlpha);
+#if PLATFORM_PSP
+        // Outer translucent jelly cube: cull backfaces and disable depth writes so
+        // the shell never z-fights with itself or breaks outer edges on 16-bit Z.
+        renderEnable(RenderCapability::CullFace);
+        renderDepthMask(false);
+#endif
         return 1;
     }
     if (i == 1)
     {
         renderDisable(RenderCapability::Blend);
+#if PLATFORM_PSP
+        renderDepthMask(true);
+        renderDisable(RenderCapability::CullFace);
+#endif
         renderColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
     return -1;

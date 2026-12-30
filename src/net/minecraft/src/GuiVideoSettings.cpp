@@ -6,6 +6,7 @@
 #include "GameSettings.h"
 #include "StringTranslate.h"
 #include "Minecraft.h"
+#include "SoundManager.h"
 #include "GuiDetailSettingsOF.h"
 #include "GuiAnimationSettingsOF.h"
 #include "GuiOtherSettingsOF.h"
@@ -105,7 +106,10 @@ void GuiVideoSettings::selectCategory(int_t index)
 {
 	if (index < 0 || index >= VIDEO_CATEGORY_COUNT)
 		return;
+	const bool changed = (index != selectedCategory);
 	selectedCategory = index;
+	if (changed && mc != nullptr && mc->sndManager != nullptr)
+		mc->sndManager->playSoundFX("random.focus", 1.0f, 1.0f);
 	for (GuiButton *button : controlList)
 		if (button->id >= CATEGORY_BUTTON_BASE && button->id < CATEGORY_BUTTON_BASE + VIDEO_CATEGORY_COUNT)
 			button->setKeyboardSelected(button->id == CATEGORY_BUTTON_BASE + selectedCategory);

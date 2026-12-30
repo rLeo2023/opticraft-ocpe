@@ -29,6 +29,10 @@
 #include "platform/WorldLoadTrace.h"
 #include "platform/chunks/ChunkGenerationScheduler.h"
 #include "platform/chunks/ChunkMemoryPolicy.h"
+#if PLATFORM_PSP
+#include "platform/RenderAPI.h"
+#include "psp/system/PspBootstrap.h"
+#endif
 #include "platform/world/StreamingFrameBudget.h"
 #include "ISaveHandler.h"
 
@@ -131,7 +135,7 @@ ChunkProvider::ChunkProvider(World *world, IChunkLoader *ichunkloader, IChunkPro
 		AnvilChunkLoader *workerAnvilLoader = nullptr;
 #endif
 		asyncAnvilWorkerLoader = workerAnvilLoader;
-#if PLATFORM_PC || PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_PC || PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
 		// The worker only builds terrain/cave buffers. Structure discovery,
 		// decoration, Chunk construction, lighting and publication stay on the
 		// game thread: the per-biome BiomeDecorator and the chunk-local
@@ -502,7 +506,7 @@ bool ChunkProvider::drainAsyncGeneratedChunks(int_t budget)
 	// (Runtime profile on PS2: the scope is inert while the allowance is 0.)
 	PlatformStreamingFrameBudgetScope frameBudgetScope;
 
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
 	// Publish pacing. The lump described above is also the single largest
 	// streaming cost a frame carries on this console: on the Old 3DS one
 	// publish is tens of milliseconds, so "one per frame" reads as one hitch
@@ -625,13 +629,15 @@ bool ChunkProvider::drainAsyncGeneratedChunks(int_t budget)
 		delete result.chunk;
 		asyncGenerationScheduler->complete(result.x, result.z);
 	}
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
 	// A published column paid the full lump above; pace the next one off the
 	// measured cost (a no-op window for a cheap publish -- see the pacing
 	// comment at the top of this function).
 	if (published)
-		nextAsyncPublishAfterNs =
-			publishWindowStartNs + 2LL * (System::nanoTime() - publishWindowStartNs);
+	{
+		const long_t costNs = std::min<long_t>(System::nanoTime() - publishWindowStartNs, 25000000LL);
+		nextAsyncPublishAfterNs = publishWindowStartNs + 2LL * costNs;
+	}
 #endif
 	return published;
 }
@@ -1091,7 +1097,7 @@ Chunk *ChunkProvider::provideChunk(int_t i, int_t j)
 #endif
 			if (!critical && genChunksThisTick >= PLATFORM_GENERATE_CHUNKS_PER_TICK)
 				return blankChunk;
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
 			// Wall-clock pacing for the fallback itself. The valve exists for
 			// the queue-full burst, the scheduler-dead configuration and the
 			// critical ring around the player (those columns bypass the async
@@ -1113,14 +1119,15 @@ Chunk *ChunkProvider::provideChunk(int_t i, int_t j)
 			genChunksThisTick++;
 		}
 #endif
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
 		// Charge every full synchronous prepareChunk that reaches the tail,
 		// critical ones included: they cost the frame the same either way, and
 		// a critical load right after a teleport is exactly the kind of
 		// expense the pacing above exists to spread out.
 		const long_t valveStartNs = System::nanoTime();
 		Chunk *const preparedChunk = prepareChunk(i, j);
-		nextValveGenerateAfterNs = valveStartNs + 2LL * (System::nanoTime() - valveStartNs);
+		const long_t costNs = std::min<long_t>(System::nanoTime() - valveStartNs, 25000000LL);
+		nextValveGenerateAfterNs = valveStartNs + 2LL * costNs;
 		return preparedChunk;
 #else
 		return prepareChunk(i, j);
@@ -1655,7 +1662,18 @@ bool ChunkProvider::unload100OldestChunks()
 			chunksOutsideRadius++;
 		}
 	}
-	const bool emergency = chunkMap.size() > maxResidentChunks && chunksOutsideRadius > 0;
+	bool emergency = chunkMap.size() > maxResidentChunks && chunksOutsideRadius > 0;
+#if PLATFORM_PSP
+	{
+		const int freeKb = PspBootstrap::freeHeapKb();
+		const int emergThreshKb = PspBootstrap::isSlimRam() ? 4096 : 2500;
+		const int purgeThreshKb = PspBootstrap::isSlimRam() ? 3072 : 1800;
+		if (freeKb < emergThreshKb && chunksOutsideRadius > 0)
+			emergency = true;
+		if (freeKb < purgeThreshKb)
+			renderPspPurgeVboPool();
+	}
+#endif
 	const int_t unloadLimit = ChunkMemoryPolicy::unloadLimit(retentionPolicy, emergency);
 
 	const long_t now = currentWorldTime();

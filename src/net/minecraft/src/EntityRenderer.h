@@ -166,7 +166,7 @@ private:
 #if PLATFORM_PC_LEGACY
     PcLegacyLightmapCache* pcLegacyLightmapCache;
 #endif
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
     int ps2TerrainLightBucket;
     bool ps2TerrainLightningActive;
 #endif

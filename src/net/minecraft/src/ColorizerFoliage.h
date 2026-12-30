@@ -14,6 +14,7 @@ public:
 	static int_t getFoliageColorBirch();
 	static int_t getFoliageColorBasic();
 	static int_t getSpawnDelay();
+	static const std::vector<int_t> &getBuffer() { return foliageBuffer; }
 
 private:
 	static std::vector<int_t> foliageBuffer;

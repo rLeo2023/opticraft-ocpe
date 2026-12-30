@@ -22,6 +22,7 @@
 #if PLATFORM_PSP
 #include "java/BufferedImage.h"
 #include "psp/PspStartupLogo2.h"
+#include <cmath>
 #include <sstream>
 #endif
 
@@ -85,14 +86,33 @@ void drawFullscreenTexture(Minecraft* minecraft, int_t texture, int_t fillColor,
     // texture makes the Mojang/ERLUZA wordmarks visibly wider, so fill the
     // side bars with the artwork's own background colour and draw the 4:3
     // image at its correct aspect ratio, centred.
+    int_t effectiveFillColor = fillColor;
+#if PLATFORM_PSP
+    if (minecraft != nullptr && minecraft->gameSettings != nullptr)
+        renderSetLegacyPresentationGamma(minecraft->gameSettings->legacyLook);
+    if (minecraft != nullptr && minecraft->gameSettings != nullptr && minecraft->gameSettings->legacyLook)
+    {
+        auto gradeChannel = [](int_t c) -> int_t {
+            const float v = std::pow(static_cast<float>(c) / 255.0f, 1.0f / 1.7f) * 255.0f;
+            int_t iv = static_cast<int_t>(v + 0.5f);
+            if (iv < 0) iv = 0;
+            if (iv > 255) iv = 255;
+            return iv;
+        };
+        const int_t r = gradeChannel((fillColor >> 16) & 0xff);
+        const int_t g = gradeChannel((fillColor >> 8) & 0xff);
+        const int_t b = gradeChannel(fillColor & 0xff);
+        effectiveFillColor = (r << 16) | (g << 8) | b;
+    }
+#endif
     renderDisable(RenderCapability::Texture2D);
     renderDisable(RenderCapability::Blend);
-    renderColor4f((float)((fillColor >> 16) & 0xff) / 255.0f,
-                  (float)((fillColor >> 8) & 0xff) / 255.0f,
-                  (float)(fillColor & 0xff) / 255.0f, 1.0f);
+    renderColor4f((float)((effectiveFillColor >> 16) & 0xff) / 255.0f,
+                  (float)((effectiveFillColor >> 8) & 0xff) / 255.0f,
+                  (float)(effectiveFillColor & 0xff) / 255.0f, 1.0f);
     Tessellator* tessellator = &Tessellator::instance;
     tessellator->startDrawingQuads();
-    tessellator->setColorOpaque_I(fillColor);
+    tessellator->setColorOpaque_I(effectiveFillColor);
     tessellator->addVertex(0.0f, static_cast<float>(minecraft->displayHeight), 0.0f);
     tessellator->addVertex(static_cast<float>(minecraft->displayWidth),
                            static_cast<float>(minecraft->displayHeight), 0.0f);

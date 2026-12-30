@@ -256,6 +256,8 @@ void NetClientHandler::handlePickupSpawn(Packet21PickupSpawn* packet)
 
 void NetClientHandler::handleVehicleSpawn(Packet23VehicleSpawn* packet)
 {
+    if (packet == nullptr || mc == nullptr || mc->theWorld == nullptr || worldClient == nullptr)
+        return;
     double posX = (double)packet->xPosition / 32.0;
     double posY = (double)packet->yPosition / 32.0;
     double posZ = (double)packet->zPosition / 32.0;
@@ -373,8 +375,6 @@ void NetClientHandler::handleVehicleSpawn(Packet23VehicleSpawn* packet)
         }
 
         entity->entityId = packet->entityId;
-        worldClient->addEntityToWorld(packet->entityId, entity);
-
         if (packet->throwerEntityId > 0)
         {
             if (packet->type == 60)
@@ -397,6 +397,11 @@ void NetClientHandler::handleVehicleSpawn(Packet23VehicleSpawn* packet)
                 (double)packet->speedZ / 8000.0
             );
         }
+
+        // addEntityToWorld() may immediately prune and delete out-of-range
+        // entities when PLATFORM_MP_ENTITY_PRUNING is enabled; never touch
+        // `entity` after this call.
+        worldClient->addEntityToWorld(packet->entityId, entity);
     }
 }
 
@@ -1142,6 +1147,8 @@ void NetClientHandler::handleKeepAlive(Packet0KeepAlive* packet)
 
 void NetClientHandler::handleMobSpawn(Packet24MobSpawn* packet)
 {
+    if (packet == nullptr || mc == nullptr || mc->theWorld == nullptr || worldClient == nullptr)
+        return;
     double posX = (double)packet->xPosition / 32.0;
     double posY = (double)packet->yPosition / 32.0;
     double posZ = (double)packet->zPosition / 32.0;

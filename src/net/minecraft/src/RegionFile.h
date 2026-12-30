@@ -92,7 +92,9 @@ private:
     // Compressed data is needed only while the RegionFile lock is held.  Keep
     // one reusable buffer per open region rather than churning the heap for
     // every read and deflate write.
+#if !PLATFORM_PSP
     std::vector<byte_t> ioScratch;
+#endif
     int_t sizeDelta;
     // Set once write() modifies the region after open/load. The PS2 close()
     // path skips the slow whole-file Memory Card write-back when still clean

@@ -22,10 +22,15 @@
 #include "AxisAlignedBB.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 #if PLATFORM_PSP
 #include "psp/render/PspDepthOcclusion.h"
+#include "ExtendedBlockStorage.h"
+#include "BlockLeaves.h"
+#include "ps2/render/Ps2BlockRenderInfo.h"
 #endif
 
 // Not PS2-only: PLATFORM_RENDERER_AABB_MARGIN is used unconditionally further
@@ -431,6 +436,8 @@ namespace
 		bool hasOtherPass = false;
 		bool drewPass0 = false;
 		bool drewPass1 = false;
+		bool needsAlphaTest0 = false;
+		bool hasNonLeafAlphaTest0 = false;
 		bool dirtyDuringBuild = false;
 		RenderCapturedMesh stagedPass0;
 		RenderCapturedMesh stagedPass1;
@@ -447,6 +454,8 @@ namespace
 			hasOtherPass = false;
 			drewPass0 = false;
 			drewPass1 = false;
+			needsAlphaTest0 = false;
+			hasNonLeafAlphaTest0 = false;
 			dirtyDuringBuild = false;
 			stagedPass0.clear();
 			stagedPass1.clear();
@@ -484,6 +493,146 @@ namespace
 			if (nx > 0.0f) return 5;
 		}
 		return 6;
+	}
+
+
+	// Merge uninterrupted runs of coplanar, identically colored/lit still water
+	// top faces (strictly 2x2 / 2x1 / 1x2 inside the 2x2 water region of terrain.png,
+	// preserving 100% vanilla translucent water appearance and zero atlas bleed).
+	void pspMergeWaterTops(RenderCapturedMesh &mesh, int tile)
+	{
+		if (tile < 0 || tile > 255 || mesh.primitive != RenderPrimitive::Quads ||
+			mesh.positionShort || mesh.stride != 32 ||
+			!mesh.hasTexture || mesh.texCoordOffset != 12 ||
+			!mesh.hasColor || mesh.colorOffset != 20 ||
+			mesh.vertexCount < 8 || (mesh.vertexCount % 4) != 0)
+			return;
+		constexpr std::size_t stride = 8; // 32 bytes / sizeof(int32_t)
+		constexpr std::size_t quad = 32;  // 4 verts * 8 words
+		if (mesh.raw.size() != static_cast<std::size_t>(mesh.vertexCount) * stride)
+			return;
+		const float u = static_cast<float>(tile & 15) / 16.0f;
+		const float v = static_cast<float>(tile >> 4) / 16.0f;
+		constexpr float span = 1.0f / 16.0f;
+		auto readF = [](const std::int32_t *p) { float f; std::memcpy(&f, p, 4); return f; };
+		auto writeF = [](std::int32_t *p, float f) { std::memcpy(p, &f, 4); };
+		auto approx = [](float a, float b) { return std::fabs(a - b) <= 1e-5f; };
+		const bool hasBright = mesh.hasBrightness;
+		auto isEligible = [&](const std::int32_t *p) -> bool
+		{
+			const float x = readF(p);
+			const float y = readF(p + 1);
+			const float z = readF(p + 2);
+			if (!(x >= 0.0f && x < 16.0f && y > 0.0f && y < 16.0f && z >= 0.0f && z < 16.0f))
+				return false;
+			if (x != std::floor(x) || z != std::floor(z) || y == std::floor(y))
+				return false;
+			static const int dx[4] = { 0, 0, 1, 1 };
+			static const int dz[4] = { 0, 1, 1, 0 };
+			for (std::size_t i = 0; i < 4; ++i)
+			{
+				const std::int32_t *a = p + i * stride;
+				if (readF(a) != x + static_cast<float>(dx[i]) ||
+					readF(a + 1) != y ||
+					readF(a + 2) != z + static_cast<float>(dz[i]) ||
+					!approx(readF(a + 3), u + static_cast<float>(dx[i]) * span) ||
+					!approx(readF(a + 4), v + static_cast<float>(dz[i]) * span) ||
+					a[5] != p[5] ||
+					(hasBright && a[7] != p[7]))
+					return false;
+			}
+			return true;
+		};
+
+		std::size_t out = 0;
+		std::size_t in = 0;
+		const std::size_t totalWords = mesh.raw.size();
+		while (in < totalWords)
+		{
+			if (!isEligible(mesh.raw.data() + in))
+			{
+				if (out != in)
+					std::memmove(mesh.raw.data() + out, mesh.raw.data() + in, quad * sizeof(std::int32_t));
+				out += quad;
+				in += quad;
+				continue;
+			}
+			short cells[256];
+			for (short &c : cells) c = -1;
+			bool consumed[256] = {};
+			unsigned count = 0;
+			const std::int32_t height = mesh.raw[in + 1];
+			const std::int32_t color = mesh.raw[in + 5];
+			const std::int32_t bright = hasBright ? mesh.raw[in + 7] : 0;
+			while (count < 256 && in + static_cast<std::size_t>(count) * quad < totalWords)
+			{
+				const std::int32_t *p = mesh.raw.data() + in + static_cast<std::size_t>(count) * quad;
+				if (count > 0)
+				{
+					if (p[1] != height || p[5] != color || (hasBright && p[7] != bright) || !isEligible(p))
+						break;
+				}
+				const unsigned cell = static_cast<unsigned>(readF(p)) + 16u * static_cast<unsigned>(readF(p + 2));
+				if (cells[cell] >= 0)
+					break;
+				cells[cell] = static_cast<short>(count++);
+			}
+			for (unsigned q = 0; q < count; ++q)
+			{
+				if (consumed[q])
+					continue;
+				std::int32_t *p = mesh.raw.data() + in + static_cast<std::size_t>(q) * quad;
+				const int x = static_cast<int>(readF(p));
+				const int z = static_cast<int>(readF(p + 2));
+				auto avail = [&](int cx, int cz) -> int
+				{
+					if (cx >= 16 || cz >= 16)
+						return -1;
+					const int n = cells[cx + 16 * cz];
+					return (n > static_cast<int>(q) && !consumed[n]) ? n : -1;
+				};
+				const int right = avail(x + 1, z);
+				const int below = avail(x, z + 1);
+				const int diag = avail(x + 1, z + 1);
+				int width = 1, depth = 1;
+				if (right >= 0 && below >= 0 && diag >= 0)
+				{
+					consumed[right] = consumed[below] = consumed[diag] = true;
+					width = 2; depth = 2;
+				}
+				else if (right >= 0)
+				{
+					consumed[right] = true;
+					width = 2;
+				}
+				else if (below >= 0)
+				{
+					consumed[below] = true;
+					depth = 2;
+				}
+				if (width == 2 || depth == 2)
+				{
+					const int dx[4] = { 0, 0, width, width };
+					const int dz[4] = { 0, depth, depth, 0 };
+					for (std::size_t i = 0; i < 4; ++i)
+					{
+						writeF(p + i * stride, static_cast<float>(x + dx[i]));
+						writeF(p + i * stride + 2, static_cast<float>(z + dz[i]));
+						writeF(p + i * stride + 3, u + static_cast<float>(dx[i]) * span);
+						writeF(p + i * stride + 4, v + static_cast<float>(dz[i]) * span);
+					}
+				}
+				if (out != in + static_cast<std::size_t>(q) * quad)
+					std::memmove(mesh.raw.data() + out, p, quad * sizeof(std::int32_t));
+				out += quad;
+			}
+			in += static_cast<std::size_t>(count) * quad;
+		}
+		if (out < totalWords)
+		{
+			mesh.raw.resize(out);
+			mesh.vertexCount = static_cast<int>(out / stride);
+		}
 	}
 
 	void pspFreeMergedMesh(RenderCapturedMesh &mesh, int bucketFirst[7], int bucketCount[7])
@@ -553,12 +702,19 @@ namespace
 			runningVert += bucketCount[b];
 		}
 
+		if (src.primitive == RenderPrimitive::Triangles && !src.hasNormals && !src.positionShort &&
+			src.hasTexture && src.hasColor &&
+			renderUploadPspBucketsCompact16(src, s_primBuckets.data(), primTotal, bucketFirst, outMesh))
+		{
+			return;
+		}
+		static std::vector<std::int32_t> s_pspBucketRaw;
 		renderReleaseCapturedVbo(outMesh);
 		const std::size_t totalInts = static_cast<std::size_t>(runningVert) * static_cast<std::size_t>(outIntsPerVert);
 		outMesh.clear();
-		if (outMesh.raw.capacity() > totalInts * 2)
-			std::vector<std::int32_t>().swap(outMesh.raw);
-		outMesh.raw.resize(totalInts);
+		if (s_pspBucketRaw.capacity() < totalInts)
+			s_pspBucketRaw.reserve(totalInts);
+		s_pspBucketRaw.resize(totalInts);
 		outMesh.vertexCount = runningVert;
 		outMesh.stride = outStride;
 		outMesh.primitive = src.primitive;
@@ -573,10 +729,11 @@ namespace
 		outMesh.hasBrightness = compact24 ? false : src.hasBrightness;
 		outMesh.brightnessOffset = compact24 ? 0 : src.brightnessOffset;
 
+		std::int32_t *stagingBase = s_pspBucketRaw.data();
 		for (int p = 0; p < primTotal; ++p)
 		{
 			const int b = s_primBuckets[static_cast<std::size_t>(p)];
-			std::int32_t *dstPtr = outMesh.raw.data() + writeOffsets[b];
+			std::int32_t *dstPtr = stagingBase + writeOffsets[b];
 			const int baseVert = p * vertsPerPrim;
 			for (int v = 0; v < vertsPerPrim; ++v)
 			{
@@ -600,7 +757,10 @@ namespace
 			writeOffsets[b] += static_cast<std::size_t>(vertsPerPrim * outIntsPerVert);
 		}
 
+		outMesh.raw.swap(s_pspBucketRaw);
 		renderUploadCapturedVbo(outMesh);
+		if (outMesh.pspVbo != 0 && !outMesh.raw.empty())
+			s_pspBucketRaw.swap(outMesh.raw);
 	}
 
 	// Fast 16x16x16 section face-to-face connectivity flood-fill (adapted from
@@ -764,6 +924,8 @@ void WorldRenderer::updateRenderer()
 			for (TileEntity *te : tileEntityRenderers)
 				eraseAllTileEntityRefs(tileEntities, te);
 			tileEntityRenderers.clear();
+			pspPass0NeedsAlphaTest = false;
+			pspPass0HasNonLeafAlphaTest = false;
 			_skipRenderPass[0] = true;
 			_skipRenderPass[1] = true;
 			pspSectionConn.fill(0x3f);
@@ -775,148 +937,266 @@ void WorldRenderer::updateRenderer()
 			return;
 		}
 
+		// Solid-enclosed interior section early-out: skip ChunkCache and 4096-block scan.
+		if (centerChunk != nullptr && !XRayMode::active() &&
+			sizeWidth == 16 && sizeHeight == 16 && sizeDepth == 16 &&
+			y0 >= 16 && y1 <= 240)
+		{
+			const int_t cx = JavaArithmetic::intShr(x0, 4);
+			const int_t cz = JavaArithmetic::intShr(z0, 4);
+			const int secY = y0 >> 4;
+			ExtendedBlockStorage *const *storage = centerChunk->getBlockStorageArray();
+			ExtendedBlockStorage *sec = storage[secY];
+			bool solidEnclosed = (sec != nullptr && !sec->getIsEmpty() &&
+				sec->getBlockMSBArray() == nullptr &&
+				sec->func_48692_g().size() == 4096);
+			if (solidEnclosed)
+			{
+				const std::uint8_t *lsb = reinterpret_cast<const std::uint8_t *>(sec->func_48692_g().data());
+				for (int i = 0; i < 4096; ++i)
+				{
+					const std::uint8_t id = lsb[i];
+					if (!Block::opaqueCubeLookup[id] || Block::isBlockContainer[id])
+					{
+						solidEnclosed = false;
+						break;
+					}
+				}
+			}
+			auto getSolidLsb = [](ExtendedBlockStorage *nsec) -> const std::uint8_t *
+			{
+				if (nsec == nullptr || nsec->getIsEmpty() ||
+					nsec->getBlockMSBArray() != nullptr ||
+					nsec->func_48692_g().size() != 4096)
+					return nullptr;
+				return reinterpret_cast<const std::uint8_t *>(nsec->func_48692_g().data());
+			};
+			if (solidEnclosed)
+			{
+				const std::uint8_t *below = getSolidLsb(storage[secY - 1]);
+				const std::uint8_t *above = getSolidLsb(storage[secY + 1]);
+				Chunk *cNegX = worldObj->getChunkFromChunkCoords(cx - 1, cz);
+				Chunk *cPosX = worldObj->getChunkFromChunkCoords(cx + 1, cz);
+				Chunk *cNegZ = worldObj->getChunkFromChunkCoords(cx, cz - 1);
+				Chunk *cPosZ = worldObj->getChunkFromChunkCoords(cx, cz + 1);
+				const std::uint8_t *negX = (cNegX != nullptr) ? getSolidLsb(cNegX->getBlockStorageArray()[secY]) : nullptr;
+				const std::uint8_t *posX = (cPosX != nullptr) ? getSolidLsb(cPosX->getBlockStorageArray()[secY]) : nullptr;
+				const std::uint8_t *negZ = (cNegZ != nullptr) ? getSolidLsb(cNegZ->getBlockStorageArray()[secY]) : nullptr;
+				const std::uint8_t *posZ = (cPosZ != nullptr) ? getSolidLsb(cPosZ->getBlockStorageArray()[secY]) : nullptr;
+				if (!below || !above || !negX || !posX || !negZ || !posZ)
+				{
+					solidEnclosed = false;
+				}
+				else
+				{
+					for (int i = 0; i < 256; ++i)
+					{
+						if (!Block::opaqueCubeLookup[below[(15 << 8) + i]] ||
+							!Block::opaqueCubeLookup[above[i]])
+						{
+							solidEnclosed = false;
+							break;
+						}
+					}
+					for (int ly = 0; solidEnclosed && ly < 16; ++ly)
+					{
+						const int yBase = ly << 8;
+						for (int k = 0; k < 16; ++k)
+						{
+							if (!Block::opaqueCubeLookup[negX[yBase | (k << 4) | 15]] ||
+								!Block::opaqueCubeLookup[posX[yBase | (k << 4)]] ||
+								!Block::opaqueCubeLookup[negZ[yBase | (15 << 4) | k]] ||
+								!Block::opaqueCubeLookup[posZ[yBase | k]])
+							{
+								solidEnclosed = false;
+								break;
+							}
+						}
+					}
+				}
+			}
+			if (solidEnclosed)
+			{
+				pspFreeMergedMesh(pspOpaqueMerged, pspBucketFirst, pspBucketCount);
+				std::vector<TessellatorTextureMesh>().swap(pspOpaqueExtraMeshes);
+				pspPass0NeedsAlphaTest = false;
+				pspPass0HasNonLeafAlphaTest = false;
+				for (TileEntity *te : tileEntityRenderers)
+					eraseAllTileEntityRefs(tileEntities, te);
+				tileEntityRenderers.clear();
+				_skipRenderPass[0] = true;
+				_skipRenderPass[1] = true;
+				pspSectionConn.fill(0);
+				pspOccluders[0] = PspDepthOcclusion::packBox(0, 0, 0, 8, 8, 8);
+				pspOccluderCount = 1;
+				isChunkLit = false;
+				isInitialized = true;
+				needsUpdate = false;
+				pspLastStepDidWork = true;
+				return;
+			}
+		}
+
 		s_pspInc.reset();
 		s_pspInc.owner = this;
 		Chunk::isLit = false;
 	}
 
-	const int_t margin = 1;
-	ChunkCache chunkcache(worldObj, x0 - margin, y0 - margin, z0 - margin,
-	                                x1 + margin, y1 + margin, z1 + margin);
-	RenderBlocks renderblocks(&chunkcache);
-	Tessellator *tessellator = &Tessellator::instance;
-
-	int slicesThisCall = 0;
-	bool open0 = false;
-	bool drew0 = false;
-	static std::vector<std::uint16_t> s_pass1Coords;
-	s_pass1Coords.clear();
-	const std::uint64_t stepBudgetUs = urgentRebuild
-		? (static_cast<std::uint64_t>(PLATFORM_URGENT_MESH_BUDGET_MS) * 1000ULL)
-		: (static_cast<std::uint64_t>(PLATFORM_CHUNK_BUILD_BUDGET_MS) * 1000ULL);
-	while (s_pspInc.nextY < sizeHeight)
+	if (s_pspInc.nextY < sizeHeight)
 	{
-		const int_t y = y0 + s_pspInc.nextY;
+		const int_t margin = 1;
+		ChunkCache chunkcache(worldObj, x0 - margin, y0 - margin, z0 - margin,
+		                                x1 + margin, y1 + margin, z1 + margin);
+		RenderBlocks renderblocks(&chunkcache);
+		Tessellator *tessellator = &Tessellator::instance;
 
-		for (int_t z = z0; z < z1; ++z)
+		int slicesThisCall = 0;
+		bool open0 = false;
+		bool drew0 = false;
+		static std::vector<std::uint16_t> s_pass1Coords;
+		s_pass1Coords.clear();
+		const std::uint64_t stepBudgetUs = urgentRebuild
+			? (static_cast<std::uint64_t>(PLATFORM_URGENT_MESH_BUDGET_MS) * 1000ULL)
+			: (static_cast<std::uint64_t>(PLATFORM_CHUNK_BUILD_BUDGET_MS) * 1000ULL);
+		while (s_pspInc.nextY < sizeHeight)
 		{
-			for (int_t x = x0; x < x1; ++x)
-			{
-				const int_t id = chunkcache.getBlockId(x, y, z);
-				const int lx = x - x0;
-				const int ly = y - y0;
-				const int lz = z - z0;
-				const bool isOpen = (id <= 0) || !Block::opaqueCubeLookup[id & (Block::BLOCK_REGISTRY_SIZE - 1)];
-				s_pspInc.openGrid[(lx << 8) | (lz << 4) | ly] = isOpen ? 1u : 0u;
-				s_pspInc.openCount += isOpen ? 1 : 0;
+			const int_t y = y0 + s_pspInc.nextY;
 
+			for (int_t z = z0; z < z1; ++z)
+			{
+				for (int_t x = x0; x < x1; ++x)
+				{
+					const int_t id = chunkcache.getBlockId(x, y, z);
+					const int lx = x - x0;
+					const int ly = y - y0;
+					const int lz = z - z0;
+					const bool isOpen = (id <= 0) || !Block::opaqueCubeLookup[id & (Block::BLOCK_REGISTRY_SIZE - 1)];
+					s_pspInc.openGrid[(lx << 8) | (lz << 4) | ly] = isOpen ? 1u : 0u;
+					s_pspInc.openCount += isOpen ? 1 : 0;
+
+					if (id <= 0)
+						continue;
+					if (XRayMode::active() && !XRayMode::isVisibleBlock(id))
+						continue;
+
+					if (Block::isBlockContainer[id])
+					{
+						TileEntity *te = chunkcache.getBlockTileEntity(x, y, z);
+						if (te != nullptr && TileEntityRenderer::instance.hasSpecialRenderer(te) &&
+							std::find(s_pspInc.rebuiltTileEntities.begin(), s_pspInc.rebuiltTileEntities.end(), te) == s_pspInc.rebuiltTileEntities.end())
+							s_pspInc.rebuiltTileEntities.push_back(te);
+					}
+
+					Block *block = Block::blocksList[id];
+					const Ps2BlockRenderInfo &pspBlockInfo = ps2GetBlockRenderInfo(id);
+					const int_t blockPass = pspBlockInfo.renderPass;
+					if (blockPass != 0)
+					{
+						s_pass1Coords.push_back(static_cast<std::uint16_t>((lx << 8) | (lz << 4) | ly));
+						s_pspInc.hasOtherPass = true;
+						continue;
+					}
+
+					if (!open0)
+					{
+						open0 = true;
+						tessellator->startDrawingQuads();
+						tessellator->setTranslationD(-static_cast<double>(posX), -static_cast<double>(posY), -static_cast<double>(posZ));
+					}
+
+					const bool simpleCube = pspBlockInfo.simpleOpaqueCube;
+					if (!simpleCube && !Block::opaqueCubeLookup[id & (Block::BLOCK_REGISTRY_SIZE - 1)])
+					{
+						s_pspInc.needsAlphaTest0 = true;
+						if (id != Block::leaves->blockID)
+							s_pspInc.hasNonLeafAlphaTest0 = true;
+					}
+					unsigned char exposedFaceMask = 0x3f;
+					if (simpleCube)
+					{
+						exposedFaceMask = dsExposedCubeFaceMask(chunkcache, x, y, z);
+	#if PLATFORM_SKIP_ENCLOSED_OPAQUE_CUBES
+						if (exposedFaceMask == 0)
+							continue;
+	#endif
+					}
+	#if PLATFORM_FAST_SIMPLE_CUBE_RENDER
+					if (simpleCube)
+						drew0 |= renderblocks.renderSimpleOpaqueCube3ds(block, x, y, z, exposedFaceMask);
+					else
+						drew0 |= renderblocks.renderBlockByRenderType(block, x, y, z);
+	#else
+					drew0 |= renderblocks.renderBlockByRenderType(block, x, y, z);
+	#endif
+				}
+			}
+
+			++s_pspInc.nextY;
+			++slicesThisCall;
+
+			if (s_pspInc.nextY < sizeHeight && slicesThisCall >= 1)
+			{
+				const std::uint64_t elapsedUs = PlatformCompat::getMonotonicMicros() - pspStartUs;
+				if (elapsedUs >= stepBudgetUs)
+					break;
+			}
+		}
+
+		if (open0)
+		{
+			tessellator->captureTextureGroups(s_pspInc.stagedExtra0, true);
+			(void)tessellator->capture(s_pspInc.stagedPass0, true);
+			tessellator->setTranslationD(0.0, 0.0, 0.0);
+			if (drew0)
+				s_pspInc.drewPass0 = true;
+		}
+
+		if (!s_pass1Coords.empty())
+		{
+			bool open1 = false;
+			bool drew1 = false;
+			for (std::uint16_t packed : s_pass1Coords)
+			{
+				const int_t x = x0 + ((packed >> 8) & 15);
+				const int_t z = z0 + ((packed >> 4) & 15);
+				const int_t y = y0 + (packed & 15);
+				const int_t id = chunkcache.getBlockId(x, y, z);
 				if (id <= 0)
 					continue;
-				if (XRayMode::active() && !XRayMode::isVisibleBlock(id))
-					continue;
-
-				if (Block::isBlockContainer[id])
-				{
-					TileEntity *te = chunkcache.getBlockTileEntity(x, y, z);
-					if (te != nullptr && TileEntityRenderer::instance.hasSpecialRenderer(te) &&
-						std::find(s_pspInc.rebuiltTileEntities.begin(), s_pspInc.rebuiltTileEntities.end(), te) == s_pspInc.rebuiltTileEntities.end())
-						s_pspInc.rebuiltTileEntities.push_back(te);
-				}
-
 				Block *block = Block::blocksList[id];
-				const int_t blockPass = block->getRenderBlockPass();
-				if (blockPass != 0)
-				{
-					s_pass1Coords.push_back(static_cast<std::uint16_t>((lx << 8) | (lz << 4) | ly));
-					s_pspInc.hasOtherPass = true;
+				if (block->getRenderBlockPass() != 1)
 					continue;
-				}
-
-				if (!open0)
+				if (!open1)
 				{
-					open0 = true;
+					open1 = true;
 					tessellator->startDrawingQuads();
 					tessellator->setTranslationD(-static_cast<double>(posX), -static_cast<double>(posY), -static_cast<double>(posZ));
 				}
-
-				const bool simpleCube = dsIsSimpleOpaqueCube(id);
-				unsigned char exposedFaceMask = 0x3f;
-				if (simpleCube)
-				{
-					exposedFaceMask = dsExposedCubeFaceMask(chunkcache, x, y, z);
-#if PLATFORM_SKIP_ENCLOSED_OPAQUE_CUBES
-					if (exposedFaceMask == 0)
-						continue;
-#endif
-				}
-#if PLATFORM_FAST_SIMPLE_CUBE_RENDER
-				if (simpleCube)
-					drew0 |= renderblocks.renderSimpleOpaqueCube3ds(block, x, y, z, exposedFaceMask);
-				else
-					drew0 |= renderblocks.renderBlockByRenderType(block, x, y, z);
-#else
-				drew0 |= renderblocks.renderBlockByRenderType(block, x, y, z);
-#endif
+				drew1 |= renderblocks.renderBlockByRenderType(block, x, y, z);
 			}
-		}
-
-		++s_pspInc.nextY;
-		++slicesThisCall;
-
-		if (s_pspInc.nextY < sizeHeight && slicesThisCall >= 1)
-		{
-			const std::uint64_t elapsedUs = PlatformCompat::getMonotonicMicros() - pspStartUs;
-			if (elapsedUs >= stepBudgetUs)
-				break;
-		}
-	}
-
-	if (open0)
-	{
-		tessellator->captureTextureGroups(s_pspInc.stagedExtra0, true);
-		(void)tessellator->capture(s_pspInc.stagedPass0, true);
-		tessellator->setTranslationD(0.0, 0.0, 0.0);
-		if (drew0)
-			s_pspInc.drewPass0 = true;
-	}
-
-	if (!s_pass1Coords.empty())
-	{
-		bool open1 = false;
-		bool drew1 = false;
-		for (std::uint16_t packed : s_pass1Coords)
-		{
-			const int_t x = x0 + ((packed >> 8) & 15);
-			const int_t z = z0 + ((packed >> 4) & 15);
-			const int_t y = y0 + (packed & 15);
-			const int_t id = chunkcache.getBlockId(x, y, z);
-			if (id <= 0)
-				continue;
-			Block *block = Block::blocksList[id];
-			if (block->getRenderBlockPass() != 1)
-				continue;
-			if (!open1)
+			if (open1)
 			{
-				open1 = true;
-				tessellator->startDrawingQuads();
-				tessellator->setTranslationD(-static_cast<double>(posX), -static_cast<double>(posY), -static_cast<double>(posZ));
+				tessellator->captureTextureGroups(s_pspInc.stagedExtra1, true);
+				(void)tessellator->capture(s_pspInc.stagedPass1, true);
+				tessellator->setTranslationD(0.0, 0.0, 0.0);
+				if (drew1)
+					s_pspInc.drewPass1 = true;
 			}
-			drew1 |= renderblocks.renderBlockByRenderType(block, x, y, z);
 		}
-		if (open1)
-		{
-			tessellator->captureTextureGroups(s_pspInc.stagedExtra1, true);
-			(void)tessellator->capture(s_pspInc.stagedPass1, true);
-			tessellator->setTranslationD(0.0, 0.0, 0.0);
-			if (drew1)
-				s_pspInc.drewPass1 = true;
-		}
-	}
 
-	if (s_pspInc.nextY < sizeHeight)
-	{
-		pspLastStepDidWork = true;
-		return;
+
+		if (s_pspInc.nextY < sizeHeight)
+		{
+			pspLastStepDidWork = true;
+			return;
+		}
+		if (!urgentRebuild && slicesThisCall > 0 &&
+			(!s_pspInc.stagedPass0.empty() || !s_pspInc.stagedExtra0.empty() ||
+			 !s_pspInc.stagedPass1.empty() || !s_pspInc.stagedExtra1.empty()))
+		{
+			pspLastStepDidWork = true;
+			return;
+		}
 	}
 
 	// Build complete: publish pass 0 (opaque) and pass 1 (translucent).
@@ -925,12 +1205,16 @@ void WorldRenderer::updateRenderer()
 	{
 		pspBuildMergedOpaqueBuckets(s_pspInc.stagedPass0, pspOpaqueMerged, pspBucketFirst, pspBucketCount);
 		pspOpaqueExtraMeshes = std::move(s_pspInc.stagedExtra0);
+		pspPass0NeedsAlphaTest = s_pspInc.needsAlphaTest0;
+		pspPass0HasNonLeafAlphaTest = s_pspInc.hasNonLeafAlphaTest0;
 		_skipRenderPass[0] = (pspOpaqueMerged.empty() && pspOpaqueExtraMeshes.empty());
 	}
 	else
 	{
 		pspFreeMergedMesh(pspOpaqueMerged, pspBucketFirst, pspBucketCount);
 		std::vector<TessellatorTextureMesh>().swap(pspOpaqueExtraMeshes);
+		pspPass0NeedsAlphaTest = false;
+		pspPass0HasNonLeafAlphaTest = false;
 		_skipRenderPass[0] = true;
 	}
 
@@ -1432,6 +1716,14 @@ void WorldRenderer::setDontDraw()
 	pspCancelIncrementalBuild();
 	pspFreeMergedMesh(pspOpaqueMerged, pspBucketFirst, pspBucketCount);
 	std::vector<TessellatorTextureMesh>().swap(pspOpaqueExtraMeshes);
+	pspPass0NeedsAlphaTest = false;
+	pspPass0HasNonLeafAlphaTest = false;
+	pspOccluderCount = 0;
+	if (glRenderList >= 0)
+	{
+		renderBeginDisplayList(glRenderList + 1);
+		renderEndDisplayList();
+	}
 	pspSectionConn.fill(0x3f);
 	pspCpuVisible = true;
 #endif
@@ -1579,3 +1871,21 @@ float WorldRenderer::distanceToEntitySquared(Entity *entity)
 	float dz = (float)entity->posZ - (float)posZPlus;
 	return dx * dx + dy * dy + dz * dz;
 }
+
+#if PLATFORM_PSP
+void WorldRenderer::pspEvictDisplayLists()
+{
+	pspCancelIncrementalBuild();
+	if (glRenderList > 0)
+	{
+		renderBeginDisplayList(glRenderList);
+		renderEndDisplayList();
+		renderBeginDisplayList(glRenderList + 1);
+		renderEndDisplayList();
+	}
+	_skipRenderPass[0] = true;
+	_skipRenderPass[1] = true;
+	isInitialized = false;
+	markDirty();
+}
+#endif

@@ -15,6 +15,10 @@
 #include "java/System.h"
 #include "platform/PlatformTuning.h"
 #include "platform/chunks/ChunkMemoryPolicy.h"
+#if PLATFORM_PSP
+#include "platform/RenderAPI.h"
+#include "psp/system/PspBootstrap.h"
+#endif
 #include "ISaveHandler.h"
 
 #ifdef WII_PLATFORM
@@ -521,6 +525,17 @@ bool ChunkProviderLoadOrGenerate::unload100OldestChunks()
         }
     }
     bool emergency = chunks.size() > max_chunks && chunksOutsideRadius > 0;
+#if PLATFORM_PSP
+    {
+        const int freeKb = PspBootstrap::freeHeapKb();
+        const int emergThreshKb = PspBootstrap::isSlimRam() ? 4096 : 2500;
+        const int purgeThreshKb = PspBootstrap::isSlimRam() ? 3072 : 1800;
+        if (freeKb < emergThreshKb && chunksOutsideRadius > 0)
+            emergency = true;
+        if (freeKb < purgeThreshKb)
+            renderPspPurgeVboPool();
+    }
+#endif
     const int_t unloadLimit = ChunkMemoryPolicy::unloadLimit(retentionPolicy, emergency);
 
     for (auto it = chunks.begin(); it != chunks.end(); )

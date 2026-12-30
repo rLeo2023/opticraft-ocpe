@@ -25,6 +25,7 @@ class PlatformStreamingFrameBudget
 public:
     // Called once per rendered frame, before the tick loop.
     static void beginFrame();
+    static void setDynamicBudgetUs(long_t budgetUs);
     // Own ceiling in microseconds (0 = unbounded) clamped to what the frame has
     // left. Before the first beginFrame, and with the feature off, it is
     // returned unchanged.
@@ -34,6 +35,7 @@ public:
 private:
     static bool frameActive;
     static long_t remainingUs;
+    static long_t dynamicBudgetUs;
 };
 
 // Charges the wall time of the enclosing drain to the frame allowance on exit.

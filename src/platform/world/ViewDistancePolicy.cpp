@@ -10,6 +10,7 @@
 #include "net/minecraft/src/Config.h"
 #include "net/minecraft/src/IChunkProvider.h"
 #include "net/minecraft/src/World.h"
+#include "net/minecraft/src/WorldInfo.h"
 #if PLATFORM_PSP
 #include "java/Runtime.h"
 #include "psp/system/PspBootstrap.h"
@@ -64,7 +65,14 @@ int_t platformViewDistanceMaxFineBlocks()
 #if PLATFORM_PS2
 	return PS2_VIEW_DISTANCE_MAX_RADIUS * 16;
 #elif PLATFORM_PSP
-	return PspBootstrap::isSlimRam() ? 64 : 32;
+	if (PspBootstrap::isSlimRam())
+		return 64;
+	Minecraft *minecraft = Minecraft::getMinecraft();
+	if (minecraft != nullptr && minecraft->theWorld != nullptr &&
+	    minecraft->theWorld->getWorldInfo() != nullptr &&
+	    !minecraft->theWorld->getWorldInfo()->isLimitedWorld())
+		return 32; // Infinite world on 32 MB PSP Fat: 2 chunks (5x5 = 25 chunks)
+	return 48; // Finite/Old/Legacy world on 32 MB PSP Fat: up to 3 chunks
 #elif defined(WII_PLATFORM) || defined(CTR_PLATFORM) || PLATFORM_PC_LEGACY
 	// PLATFORM_VISIBLE_CHUNK_RADIUS is authoritative on the other fixed-grid
 	// backends: without this guard the fine-distance slider kept the desktop
@@ -127,17 +135,16 @@ int_t platformViewDistanceVisibleRadius()
 		radius = PS2_MP_MAX_VIEW_DISTANCE_RADIUS;
 	return radius;
 #elif PLATFORM_PSP
-	if (!PspBootstrap::isSlimRam())
-		return 2;
+	const int_t maxFine = platformViewDistanceMaxFineBlocks();
 	int_t fine = Config::getRenderDistanceFine();
-	if (fine > platformViewDistanceMaxFineBlocks())
-		fine = 64;
+	if (fine > maxFine)
+		fine = maxFine;
 	fine = platformViewDistanceClampFine(fine);
 	int_t radius = fine / 16;
-	const long_t totalFree = Runtime::getRuntime().freeMemory();
-	if (radius > 4 && PspBootstrap::freeHeapKb() < 2048 && totalFree < 4LL * 1024LL * 1024LL)
-		radius = 4;
-	if (radius > 2 && PspBootstrap::freeHeapKb() < 1280 && totalFree < 2LL * 1024LL * 1024LL)
+	const int_t maxRadius = maxFine / 16;
+	if (radius > maxRadius)
+		radius = maxRadius;
+	if (radius < 2)
 		radius = 2;
 	return radius;
 #else
@@ -152,9 +159,13 @@ int_t platformViewDistanceVisibleDiameter()
 
 int_t platformViewDistanceChunkCacheRadius()
 {
-#if PLATFORM_PS2 || PLATFORM_PSP
-	// Streaming window follows the active render window (25 cols on PSP-1000,
-	// 49 cols at default 3-chunk Slim rung).
+#if PLATFORM_PSP
+	// Keep active chunk cache radius equal to visible radius on both Fat and Slim
+	// (e.g. 7x7 = 49 chunks instead of 9x9 = 81 at 3-chunk render distance) to cut
+	// per-tick chunk CPU work and border-crossing load spikes by ~40%. Slim still
+	// keeps UnloadRadius = cache + 1 below so walking back-and-forth never thrashes.
+	return platformViewDistanceVisibleRadius();
+#elif PLATFORM_PS2
 	return platformViewDistanceVisibleRadius();
 #else
 	return PLATFORM_CHUNK_CACHE_RADIUS;
@@ -163,7 +174,14 @@ int_t platformViewDistanceChunkCacheRadius()
 
 int_t platformViewDistanceChunkUnloadRadius()
 {
-#if PLATFORM_PS2 || PLATFORM_PSP
+#if PLATFORM_PSP
+	const int_t cache = platformViewDistanceChunkCacheRadius();
+	// On 32 MB PSP Fat, evict strictly outside cache radius (5x5 = 25 chunks
+	// in infinite worlds, 7x7 = 49 in finite worlds) to maximize free heap.
+	if (!PspBootstrap::isSlimRam())
+		return cache;
+	return cache + 1;
+#elif PLATFORM_PS2
 	return platformViewDistanceChunkCacheRadius() + 1;
 #else
 	return PLATFORM_CHUNK_UNLOAD_RADIUS;

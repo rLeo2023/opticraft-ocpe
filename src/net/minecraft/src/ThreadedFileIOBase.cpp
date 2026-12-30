@@ -7,8 +7,10 @@
 #include "IThreadedFileIO.h"
 
 #if PLATFORM_PSP
+#include <new>
 #include <pspkernel.h>
 #include <pspthreadman.h>
+#include "platform/RenderAPI.h"
 #endif
 
 ThreadedFileIOBase ThreadedFileIOBase::threadedIOInstance;
@@ -31,7 +33,16 @@ int ThreadedFileIOBase::pspWorkerEntry(unsigned int /*args*/, void *argp)
 {
 	ThreadedFileIOBase *self = *reinterpret_cast<ThreadedFileIOBase **>(argp);
 	if (self != nullptr)
-		self->run();
+	{
+		try
+		{
+			self->run();
+		}
+		catch (...)
+		{
+			// Never let an uncaught exception on the I/O thread terminate the PSP process.
+		}
+	}
 	return 0;
 }
 
@@ -116,7 +127,25 @@ void ThreadedFileIOBase::processQueue()
 		waiting = pspIsWaiting;
 		pspUnlock();
 
-		const bool hasMore = task != nullptr && task->writeNextIO();
+		bool hasMore = false;
+		if (task != nullptr)
+		{
+			try
+			{
+				hasMore = task->writeNextIO();
+			}
+			catch (const std::bad_alloc &)
+			{
+				// Transient low heap while saving a chunk: purge VBO pool and retry later.
+				renderPspPurgeVboPool();
+				hasMore = true;
+				sceKernelDelayThread(50000);
+			}
+			catch (...)
+			{
+				hasMore = false;
+			}
+		}
 
 		pspLock();
 		activeTask = nullptr;

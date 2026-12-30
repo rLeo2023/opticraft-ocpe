@@ -3,10 +3,13 @@
 #if PLATFORM_PSP
 #include "psp/world/PspBreezeTerrain.h"
 #include "psp/world/DsiBreeze.h"
+#include "psp/system/PspMeOffload.h"
 #include "net/minecraft/src/BiomeGenBase.h"
 #include "net/minecraft/src/Block.h"
+#include "net/minecraft/src/BlockGrass.h"
 
 #include <cstdint>
+#include <cstring>
 
 namespace
 {
@@ -61,41 +64,46 @@ void pspBreezeFill(std::uint32_t *blocks, const std::uint8_t *heights,
 }
 } // namespace
 
-void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
-                      byte_t *blocks, byte_t biomeIds[256], byte_t columnTop[256])
+// Pure integer kernel — safe to execute on either PSP Media Engine (ME) or main CPU (SC).
+// Uses zero heap allocations, zero VFPU, zero syscalls, and zero external pointers.
+extern "C" void pspMeBreezeChunkKernel(const PspMeBreezeJob *job,
+                                       std::uint8_t *outBlocks,
+                                       std::uint8_t *outBiomes,
+                                       std::uint8_t *outColTop)
 {
-    static int64_t s_cachedSeed = 0;
-    static bool s_hasCachedKeys = false;
-    static DsiBreeze::Keys s_cachedKeys{};
-    if (!s_hasCachedKeys || s_cachedSeed != seed)
-    {
-        s_cachedSeed = seed;
-        s_cachedKeys = DsiBreeze::keysFromSeed(seed);
-        s_hasCachedKeys = true;
-    }
-    const DsiBreeze::Keys &keys = s_cachedKeys;
-    DsiBreeze::ChunkPlan plan;
-    DsiBreeze::planChunk(keys, static_cast<std::int32_t>(chunkX),
-                         static_cast<std::int32_t>(chunkZ), plan);
+    DsiBreeze::Keys keys{};
+    keys.continent[0] = job->continent[0];
+    keys.continent[1] = job->continent[1];
+    keys.temperature[0] = job->temperature[0];
+    keys.temperature[1] = job->temperature[1];
+    keys.humidity[0] = job->humidity[0];
+    keys.humidity[1] = job->humidity[1];
+    keys.height[0] = job->height[0];
+    keys.height[1] = job->height[1];
+    keys.height[2] = job->height[2];
+    keys.height[3] = job->height[3];
+    keys.column = job->column;
 
-    const std::uint8_t sandId      = static_cast<std::uint8_t>(Block::sand->blockID);
-    const std::uint8_t sandstoneId = static_cast<std::uint8_t>(Block::sandStone->blockID);
-    const std::uint8_t iceId       = static_cast<std::uint8_t>(Block::ice->blockID);
-    const Word stone   = static_cast<Word>(Block::stone->blockID & 0xff) * 0x01010101u;
-    const Word water   = static_cast<Word>(Block::waterStill->blockID & 0xff) * 0x01010101u;
-    const Word bedrock = static_cast<Word>(Block::bedrock->blockID & 0xff) * 0x01010101u;
-    const std::uint8_t bedrockId = static_cast<std::uint8_t>(bedrock);
+    DsiBreeze::ChunkPlan plan;
+    DsiBreeze::planChunk(keys, job->chunkX, job->chunkZ, plan);
+
+    const std::uint8_t sandId      = job->sandId;
+    const std::uint8_t sandstoneId = job->sandstoneId;
+    const std::uint8_t iceId       = job->iceId;
+    const Word stone   = static_cast<Word>(job->stoneId) * 0x01010101u;
+    const Word water   = static_cast<Word>(job->waterId) * 0x01010101u;
+    const Word bedrock = static_cast<Word>(job->bedrockId) * 0x01010101u;
+    const std::uint8_t bedrockId = job->bedrockId;
 
     std::uint32_t surface[5][8];
-    for (int_t a = 0; a < 5; ++a)
+    for (int a = 0; a < 5; ++a)
     {
-        for (int_t b = 0; b < 5; ++b)
+        for (int b = 0; b < 5; ++b)
         {
-            const std::uint32_t id = plan.lattice[a][b];
-            const BiomeGenBase *const biome = BiomeGenBase::biomeList[id];
+            const std::uint32_t id = plan.lattice[a][b] & 31u;
             surface[a][b] = id
-                | (static_cast<std::uint32_t>(biome->topBlock & 0xff) << 8)
-                | (static_cast<std::uint32_t>(biome->fillerBlock & 0xff) << 16)
+                | (static_cast<std::uint32_t>(job->biomeTop[id]) << 8)
+                | (static_cast<std::uint32_t>(job->biomeFiller[id]) << 16)
                 | ((((kSandShore >> id) & 1u) != 0) ? kShoreFlag : 0u)
                 | (DsiBreeze::cold(id) ? kColdFlag : 0u);
         }
@@ -103,28 +111,28 @@ void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
 
     alignas(4) std::uint8_t heights[256];
     std::uint8_t shape[256];
-    for (int_t a = 0; a < 5; ++a)
-        for (int_t b = 0; b < 5; ++b)
+    for (int a = 0; a < 5; ++a)
+        for (int b = 0; b < 5; ++b)
             plan.detail[a][b] *= 85;
 
-    for (int_t x = 0; x < 16; ++x)
+    for (int x = 0; x < 16; ++x)
     {
-        const int_t a = x >> 2, fx = x & 3;
+        const int a = x >> 2, fx = x & 3;
         std::int32_t row[5], fine[5];
-        for (int_t b = 0; b < 5; ++b)
+        for (int b = 0; b < 5; ++b)
         {
             row[b]  = plan.height[a][b] * (4 - fx) + plan.height[a + 1][b] * fx;
             fine[b] = plan.detail[a][b] * (4 - fx) + plan.detail[a + 1][b] * fx;
         }
         std::uint8_t *height = heights + x * 16;
         std::uint8_t *columnShape = shape + x * 16;
-        std::uint8_t *colTop = reinterpret_cast<std::uint8_t *>(columnTop) + x * 16;
-        for (int_t b = 0; b < 4; ++b)
+        std::uint8_t *colTop = outColTop + x * 16;
+        for (int b = 0; b < 4; ++b)
         {
             std::int32_t at = row[b] * 4, noise = fine[b] * 4;
             const std::int32_t step = row[b + 1] - row[b];
             const std::int32_t noiseStep = fine[b + 1] - fine[b];
-            for (int_t fz = 0; fz < 4; ++fz, at += step, noise += noiseStep)
+            for (int fz = 0; fz < 4; ++fz, at += step, noise += noiseStep)
             {
                 const std::uint32_t h = static_cast<std::uint32_t>(at) >> 20;
                 *height++ = static_cast<std::uint8_t>(h);
@@ -134,33 +142,33 @@ void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
         }
     }
 
-    pspBreezeFill(reinterpret_cast<std::uint32_t *>(blocks), heights, stone, water);
+    pspBreezeFill(reinterpret_cast<std::uint32_t *>(outBlocks), heights, stone, water);
 
     std::uint32_t hashZ[16];
-    for (int_t z = 0; z < 16; ++z)
-        hashZ[z] = static_cast<std::uint32_t>(chunkZ * 16 + z) * 0x85EBCA77u;
+    for (int z = 0; z < 16; ++z)
+        hashZ[z] = static_cast<std::uint32_t>(job->chunkZ * 16 + z) * 0x85EBCA77u;
 
     Word bedrockWords[16];
-    for (int_t i = 0; i < 16; ++i)
+    for (int i = 0; i < 16; ++i)
     {
         const std::uint32_t rows = (static_cast<std::uint32_t>(kBedrockRows[i]) << 1) | 1u;
         Word mask = 0;
-        for (int_t y = 0; y < 4; ++y)
+        for (int y = 0; y < 4; ++y)
             if ((rows >> y) & 1u)
                 mask |= 0xFFu << (8 * y);
         bedrockWords[i] = stone ^ (mask & (stone ^ bedrock));
     }
 
-    std::uint8_t *bytes = reinterpret_cast<std::uint8_t *>(blocks);
+    std::uint8_t *bytes = outBlocks;
     const std::uint8_t *height = heights;
     const std::uint8_t *columnShape = shape;
-    for (int_t x = 0; x < 16; ++x)
+    for (int x = 0; x < 16; ++x)
     {
-        const std::uint32_t hashX = (static_cast<std::uint32_t>(chunkX * 16 + x) * 0x9E3779B1u) ^ keys.column;
-        std::uint8_t *ids = reinterpret_cast<std::uint8_t *>(biomeIds) + x;
-        for (int_t z = 0; z < 16; ++z, bytes += 128, ids += 16)
+        const std::uint32_t hashX = (static_cast<std::uint32_t>(job->chunkX * 16 + x) * 0x9E3779B1u) ^ keys.column;
+        std::uint8_t *ids = outBiomes + x;
+        for (int z = 0; z < 16; ++z, bytes += 128, ids += 16)
         {
-            const int_t h = *height++;
+            const int h = *height++;
             const std::uint32_t form = *columnShape++;
             std::uint32_t bits = hashX ^ hashZ[z];
             bits ^= bits >> 15;
@@ -175,7 +183,7 @@ void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
                 top = filler = sandId;
             bytes[h] = static_cast<std::uint8_t>(h < 62 ? filler : top);
 
-            int_t depth = static_cast<int_t>(((form & 0x7Fu) + ((bits >> 24) & 15u)) >> 4);
+            int depth = static_cast<int>(((form & 0x7Fu) + ((bits >> 24) & 15u)) >> 4);
             if (depth > h - 1)
                 depth = h - 1;
             std::uint8_t *const under = bytes + h;
@@ -190,7 +198,7 @@ void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
             }
             if (static_cast<std::uint8_t>(filler) == sandId)
             {
-                for (int_t y = h - depth - 1, extra = static_cast<int_t>((bits >> 14) & 3u); y > 0 && extra-- > 0; --y)
+                for (int y = h - depth - 1, extra = static_cast<int>((bits >> 14) & 3u); y > 0 && extra-- > 0; --y)
                     bytes[y] = sandstoneId;
             }
             if (h < 62 && (at & kColdFlag) != 0)
@@ -201,5 +209,62 @@ void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
                 bytes[4] = bedrockId;
         }
     }
+}
+
+void pspBreezeTerrain(int64_t seed, int_t chunkX, int_t chunkZ,
+                      byte_t *blocks, byte_t biomeIds[256], byte_t columnTop[256])
+{
+    static int64_t s_cachedSeed = 0;
+    static bool s_hasCachedKeys = false;
+    static DsiBreeze::Keys s_cachedKeys{};
+    if (!s_hasCachedKeys || s_cachedSeed != seed)
+    {
+        s_cachedSeed = seed;
+        s_cachedKeys = DsiBreeze::keysFromSeed(seed);
+        s_hasCachedKeys = true;
+    }
+
+    PspMeBreezeJob job{};
+    job.continent[0] = s_cachedKeys.continent[0];
+    job.continent[1] = s_cachedKeys.continent[1];
+    job.temperature[0] = s_cachedKeys.temperature[0];
+    job.temperature[1] = s_cachedKeys.temperature[1];
+    job.humidity[0] = s_cachedKeys.humidity[0];
+    job.humidity[1] = s_cachedKeys.humidity[1];
+    job.height[0] = s_cachedKeys.height[0];
+    job.height[1] = s_cachedKeys.height[1];
+    job.height[2] = s_cachedKeys.height[2];
+    job.height[3] = s_cachedKeys.height[3];
+    job.column = s_cachedKeys.column;
+    job.chunkX = static_cast<std::int32_t>(chunkX);
+    job.chunkZ = static_cast<std::int32_t>(chunkZ);
+    job.sandId = static_cast<std::uint8_t>(Block::sand->blockID & 0xff);
+    job.sandstoneId = static_cast<std::uint8_t>(Block::sandStone->blockID & 0xff);
+    job.iceId = static_cast<std::uint8_t>(Block::ice->blockID & 0xff);
+    job.stoneId = static_cast<std::uint8_t>(Block::stone->blockID & 0xff);
+    job.waterId = static_cast<std::uint8_t>(Block::waterStill->blockID & 0xff);
+    job.bedrockId = static_cast<std::uint8_t>(Block::bedrock->blockID & 0xff);
+
+    for (int id = 0; id < 32; ++id)
+    {
+        const BiomeGenBase *const biome = BiomeGenBase::biomeList[id];
+        if (biome != nullptr)
+        {
+            job.biomeTop[id] = static_cast<std::uint8_t>(biome->topBlock & 0xff);
+            job.biomeFiller[id] = static_cast<std::uint8_t>(biome->fillerBlock & 0xff);
+        }
+        else
+        {
+            job.biomeTop[id] = static_cast<std::uint8_t>(Block::grass->blockID & 0xff);
+            job.biomeFiller[id] = static_cast<std::uint8_t>(Block::dirt->blockID & 0xff);
+        }
+    }
+
+    std::uint8_t *outBlocks = reinterpret_cast<std::uint8_t *>(blocks);
+    std::uint8_t *outBiomes = reinterpret_cast<std::uint8_t *>(biomeIds);
+    std::uint8_t *outColTop = reinterpret_cast<std::uint8_t *>(columnTop);
+
+    if (!pspMeBreezeTerrain(&job, outBlocks, outBiomes, outColTop))
+        pspMeBreezeChunkKernel(&job, outBlocks, outBiomes, outColTop);
 }
 #endif // PLATFORM_PSP

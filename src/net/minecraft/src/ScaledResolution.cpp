@@ -49,22 +49,44 @@ ScaledResolution::ScaledResolution(GameSettings *gamesettings, int_t i, int_t j)
 	scaleFactor = 1;
 	exactScaleFactor = 1.0;
 #if PLATFORM_PSP
-	if (gamesettings != nullptr && gamesettings->guiScale == 1)
+	const int gs = (gamesettings != nullptr) ? (gamesettings->guiScale & 3) : 0;
+	const bool isCreative = (mc != nullptr &&
+	                         (dynamic_cast<GuiContainerCreative *>(mc->currentScreen) != nullptr ||
+	                          dynamic_cast<GuiLegacyCreative *>(mc->currentScreen) != nullptr));
+	if (gs == 1)
 	{
+		// Small
 		exactScaleFactor = 1.0;
 	}
-	else if (mc != nullptr && mc->currentScreen == nullptr)
+	else if (gs == 2)
 	{
-		exactScaleFactor = 1.20;
+		// Normal
+		if (mc != nullptr && mc->currentScreen == nullptr)
+			exactScaleFactor = 1.15;
+		else if (isCreative)
+			exactScaleFactor = 1.05;
+		else
+			exactScaleFactor = 1.10;
 	}
-	else if (mc != nullptr && (dynamic_cast<GuiContainerCreative *>(mc->currentScreen) != nullptr ||
-	                           dynamic_cast<GuiLegacyCreative *>(mc->currentScreen) != nullptr))
+	else if (gs == 3)
 	{
-		exactScaleFactor = 1.05;
+		// Large
+		if (mc != nullptr && mc->currentScreen == nullptr)
+			exactScaleFactor = 1.32;
+		else if (isCreative)
+			exactScaleFactor = 1.08;
+		else
+			exactScaleFactor = 1.20;
 	}
 	else
 	{
-		exactScaleFactor = 1.12;
+		// Auto
+		if (mc != nullptr && mc->currentScreen == nullptr)
+			exactScaleFactor = 1.20;
+		else if (isCreative)
+			exactScaleFactor = 1.05;
+		else
+			exactScaleFactor = 1.12;
 	}
 	scaleFactor = 1;
 #else

@@ -21,6 +21,9 @@ bool s_pspDefaultsV3Seen = false;
 bool s_pspDefaultsV4Seen = false;
 bool s_pspDefaultsV5Seen = false;
 bool s_pspDefaultsV6Seen = false;
+bool s_pspDefaultsV7Seen = false;
+bool s_pspDefaultsV8Seen = false;
+bool s_pspDefaultsV9Seen = false;
 bool s_pspLock30Fps = false;
 
 void migrateKey(KeyBinding* binding, int_t fallback)
@@ -145,6 +148,21 @@ bool platformGameSettingsLoadOption(GameSettings& settings, const std::string& k
         s_pspDefaultsV6Seen = (value == "true");
         return true;
     }
+    if (key == "pspDefaultsV7")
+    {
+        s_pspDefaultsV7Seen = (value == "true");
+        return true;
+    }
+    if (key == "pspDefaultsV8")
+    {
+        s_pspDefaultsV8Seen = (value == "true");
+        return true;
+    }
+    if (key == "pspDefaultsV9")
+    {
+        s_pspDefaultsV9Seen = (value == "true");
+        return true;
+    }
     if (key == "pspLock30Fps")
     {
         settings.pspLock30Fps = (value == "true");
@@ -212,6 +230,23 @@ void platformGameSettingsFinalizeLoad(GameSettings& settings)
         settings.toggleShift = true;
         s_pspDefaultsV6Seen = true;
     }
+    if (!s_pspDefaultsV7Seen)
+    {
+        settings.guiScale = 0;
+        s_pspDefaultsV7Seen = true;
+    }
+    if (!s_pspDefaultsV8Seen)
+    {
+        settings.ofRain = 1;
+        settings.ofStars = true;
+        s_pspDefaultsV8Seen = true;
+    }
+    if (!s_pspDefaultsV9Seen)
+    {
+        settings.ofFogOff = false;
+        settings.ofFogStart = 0.4f;
+        s_pspDefaultsV9Seen = true;
+    }
     s_pspLock30Fps = settings.pspLock30Fps;
     renderPspSetLock30Fps(settings.pspLock30Fps);
     migrateKey(settings.keyBindForward, lwjgl::Keyboard::KEY_UP);
@@ -231,6 +266,9 @@ void platformGameSettingsAddKnownKeys(std::unordered_set<std::string>& keys)
     keys.insert("pspDefaultsV4");
     keys.insert("pspDefaultsV5");
     keys.insert("pspDefaultsV6");
+    keys.insert("pspDefaultsV7");
+    keys.insert("pspDefaultsV8");
+    keys.insert("pspDefaultsV9");
     keys.insert("pspLock30Fps");
 }
 
@@ -242,6 +280,9 @@ void platformGameSettingsWriteOptions(const GameSettings& settings, std::ostream
     out << "pspDefaultsV4:true\n";
     out << "pspDefaultsV5:true\n";
     out << "pspDefaultsV6:true\n";
+    out << "pspDefaultsV7:true\n";
+    out << "pspDefaultsV8:true\n";
+    out << "pspDefaultsV9:true\n";
     out << "pspLock30Fps:" << (settings.pspLock30Fps ? "true" : "false") << "\n";
 }
 

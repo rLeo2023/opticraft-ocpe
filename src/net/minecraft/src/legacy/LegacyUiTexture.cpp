@@ -8,6 +8,12 @@
 #include "platform/PlatformConfig.h"
 #include "net/minecraft/src/Tessellator.h"
 #include "platform/RenderAPI.h"
+#if PLATFORM_PSP
+#include "psp/system/PspBootstrap.h"
+#include "psp/java/PspPngStream.h"
+#include <streambuf>
+#include <istream>
+#endif
 #include "stb_image.h"
 
 #include <algorithm>
@@ -32,6 +38,75 @@ int_t createEmbeddedLegacyTexture(RenderEngine *engine, const char *path)
     if (engine == nullptr || asset == nullptr || asset->data == nullptr || asset->size == 0)
         return -1;
 
+#if PLATFORM_PSP
+    // Free idle VBO pool headroom and try streaming scanline PNG decode first
+    // (~60 KB peak instead of 1.1+ MB for large embedded UI panels).
+    renderPspPurgeVboPool();
+    {
+        struct MemBuf : std::streambuf
+        {
+            MemBuf(const unsigned char *p, std::size_t n)
+            {
+                char *b = const_cast<char *>(reinterpret_cast<const char *>(p));
+                setg(b, b, b + n);
+            }
+            pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode) override
+            {
+                char *target = nullptr;
+                if (dir == std::ios_base::beg) target = eback() + off;
+                else if (dir == std::ios_base::cur) target = gptr() + off;
+                else if (dir == std::ios_base::end) target = egptr() + off;
+                if (target < eback() || target > egptr()) return pos_type(off_type(-1));
+                setg(eback(), target, egptr());
+                return pos_type(gptr() - eback());
+            }
+            pos_type seekpos(pos_type sp, std::ios_base::openmode which) override
+            {
+                return seekoff(off_type(sp), std::ios_base::beg, which);
+            }
+        };
+        MemBuf mb(asset->data, asset->size);
+        std::istream memIn(&mb);
+        int pw = 0, ph = 0;
+        if (pspPngPeekSize(memIn, pw, ph) && pw > 0 && ph > 0)
+        {
+            const int maxDim = 256;
+            int targetW = pw, targetH = ph;
+            if (targetW > maxDim || targetH > maxDim)
+            {
+                if (targetW >= targetH)
+                {
+                    targetH = std::max(1, (targetH * maxDim) / targetW);
+                    targetW = maxDim;
+                }
+                else
+                {
+                    targetW = std::max(1, (targetW * maxDim) / targetH);
+                    targetH = maxDim;
+                }
+            }
+            std::unique_ptr<unsigned char[]> streamed;
+            int outW = 0, outH = 0;
+            if (pspPngDecodeRgba(memIn, targetW, targetH, streamed, outW, outH) && streamed && outW > 0 && outH > 0)
+            {
+                try
+                {
+                    BufferedImage image(outW, outH, std::move(streamed));
+                    const int_t texture = engine->allocateAndSetupTexture(&image);
+                    if (texture > 0 && renderTextureIsValid(texture))
+                    {
+                        TextureResidencyPolicy::afterNamedTextureUpload(texture, false);
+                        engine->dropTextureImageCopy(texture);
+                        return texture;
+                    }
+                    if (texture > 0)
+                        engine->deleteTexture(texture);
+                }
+                catch (...) {}
+            }
+        }
+    }
+#endif
     int width = 0;
     int height = 0;
     int channels = 0;
@@ -46,13 +121,53 @@ int_t createEmbeddedLegacyTexture(RenderEngine *engine, const char *path)
 
     try
     {
-        const std::size_t byteCount = BufferedImage::checkedRgbaByteCount(width, height);
+        int outW = width;
+        int outH = height;
+#if PLATFORM_PSP
+        // On PSP, avoid allocating a second 1.1+ MB RGBA copy of large embedded
+        // UI sheets (e.g. 578x482 crafting panel): resample straight to <=128px on
+        // 32 MB Fat (<=256px on 64 MB Slim) and free the decoded PNG buffer immediately.
+        const int maxDim = 256;
+        if (outW > maxDim || outH > maxDim)
+        {
+            if (outW >= outH)
+            {
+                outH = std::max(1, (outH * maxDim) / outW);
+                outW = maxDim;
+            }
+            else
+            {
+                outW = std::max(1, (outW * maxDim) / outH);
+                outH = maxDim;
+            }
+        }
+#endif
+        const std::size_t byteCount = BufferedImage::checkedRgbaByteCount(outW, outH);
         std::unique_ptr<unsigned char[]> pixels(new unsigned char[byteCount]);
-        std::memcpy(pixels.get(), raw, byteCount);
+        if (outW == width && outH == height)
+        {
+            std::memcpy(pixels.get(), raw, byteCount);
+        }
+        else
+        {
+            unsigned char *dst = pixels.get();
+            for (int y = 0; y < outH; ++y)
+            {
+                const int sy = std::min(height - 1, (y * height) / outH);
+                const unsigned char *srcRow = raw + static_cast<std::size_t>(sy) * static_cast<std::size_t>(width) * 4u;
+                unsigned char *dstRow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(outW) * 4u;
+                for (int x = 0; x < outW; ++x)
+                {
+                    const int sx = std::min(width - 1, (x * width) / outW);
+                    std::memcpy(dstRow + static_cast<std::size_t>(x) * 4u,
+                                srcRow + static_cast<std::size_t>(sx) * 4u, 4u);
+                }
+            }
+        }
         stbi_image_free(raw);
         raw = nullptr;
 
-        BufferedImage image(width, height, std::move(pixels));
+        BufferedImage image(outW, outH, std::move(pixels));
         const int_t texture = engine->allocateAndSetupTexture(&image);
         if (texture <= 0)
             return -1;
@@ -113,9 +228,14 @@ void LegacyUiTexture::releaseWithPrefix(RenderEngine *engine, const char *prefix
 
 void legacyReleaseScreenHeadroom(RenderEngine *engine)
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     if (engine == nullptr)
         return;
+#if PLATFORM_PSP
+    if (PspBootstrap::isSlimRam())
+        return;
+    renderPspPurgeVboPool();
+#endif
 
     // Drop every Legacy panel so the incoming screen only pays for its own
     // panel and controls, never the previous screen's cached art.

@@ -10,7 +10,7 @@
 #include "platform/Log.h"
 #endif
 #endif
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
 // Shared console weather math: bounded float phases instead of per-column
 // software-double Gaussian sampling. Lives under ps2/ because that is where
 // it was proven; the 3DS takes it unchanged, the same way the HUD signature
@@ -112,7 +112,7 @@
 #include "platform/Input.h"
 #endif
 
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
 namespace
 {
     int ps2TerrainDaylightBucket(float daylight)
@@ -174,6 +174,9 @@ namespace
             forwardZ = movementZ > 0.0 ? 1 : -1;
 
         int queued = 0;
+        static int s_savedLoadCooldown = 0;
+        if (s_savedLoadCooldown > 0) --s_savedLoadCooldown;
+        bool loadedSavedThisStep = false;
 #if PLATFORM_ASYNC_CHUNK_GENERATION
         int_t skippedX[PLATFORM_ASYNC_GENERATION_QUEUE_LIMIT + 1] = {};
         int_t skippedZ[PLATFORM_ASYNC_GENERATION_QUEUE_LIMIT + 1] = {};
@@ -218,7 +221,7 @@ namespace
                     const int absDx = dx < 0 ? -dx : dx;
                     const int absDz = dz < 0 ? -dz : dz;
                     const int forward = dx * forwardX + dz * forwardZ;
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
                     const int chebyshevDistance = std::max(absDx, absDz);
                     const int manhattanDistance = absDx + absDz;
                     const int score = -chebyshevDistance * 64 - manhattanDistance * 4 + forward * 2;
@@ -247,6 +250,17 @@ namespace
                 {
                     ++queued;
                     continue;
+                }
+                if (status == ChunkProvider::ChunkRequestStatus::SavedOnDisk)
+                {
+                    if (!loadedSavedThisStep && s_savedLoadCooldown <= 0)
+                    {
+                        chunkProvider->provideChunk(bestX, bestZ);
+                        loadedSavedThisStep = true;
+                        s_savedLoadCooldown = 1;
+                        ++queued;
+                        continue;
+                    }
                 }
                 if (status == ChunkProvider::ChunkRequestStatus::QueueFull ||
                     status == ChunkProvider::ChunkRequestStatus::Inactive)
@@ -361,7 +375,7 @@ EntityRenderer::EntityRenderer(Minecraft* minecraft)
     pcLegacyLightmapCache = nullptr;
 #  endif
 #endif
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
     ps2TerrainLightBucket = -1;
     ps2TerrainLightningActive = false;
 #endif
@@ -391,41 +405,17 @@ void EntityRenderer::updateWorldLightLevels()
         return;
 
     Config::setLightLevels(mc->theWorld->worldProvider->lightBrightnessTable);
-#if PLATFORM_PSP
-    {
-        // Always regenerate the base curve so toggling Brightness or Legacy Look
-        // never double-grades or fails to revert (mirrors WorldProvider::generateLightBrightnessTable).
-        float_t *table = mc->theWorld->worldProvider->lightBrightnessTable;
-        const float brightness = (mc->gameSettings != nullptr)
-            ? std::max(0.0f, std::min(1.0f, mc->gameSettings->ofBrightness))
-            : 0.0f;
-        const bool legacy = (mc->gameSettings != nullptr && mc->gameSettings->legacyLook);
-        for (int_t i = 0; i < 16; ++i)
-        {
-            const float f1 = 1.0f - static_cast<float>(i) / 15.0f;
-            float v = (1.0f - f1) / (f1 * 3.0f + 1.0f);
-            if (brightness > 0.0f)
-            {
-                const float inv = 1.0f - v;
-                const float lifted = 1.0f - inv * inv * inv * inv;
-                v = v * (1.0f - brightness) + lifted * brightness;
-            }
-            if (legacy)
-                v = legacyLookChannel(v);
-            table[i] = std::max(0.0f, std::min(1.0f, v));
-        }
-        if (mc->renderGlobal != nullptr)
-            mc->renderGlobal->markAllRenderersDirty();
-    }
-#endif
     lightmapUpdateNeeded = true;
 #if PLATFORM_PC_LEGACY && PC_LEGACY_LIGHTMAP_CACHE
     if (pcLegacyLightmapCache != nullptr)
         pcLegacyLightmapCache->invalidate();
 #endif
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
     ps2TerrainLightBucket = ps2TerrainDaylightBucket(mc->theWorld->func_35464_b(1.0f));
     ps2TerrainLightningActive = mc->theWorld->field_27172_i > 0;
+#if PLATFORM_PSP
+    updateLightmap();
+#endif
     if (mc->renderGlobal != nullptr)
         mc->renderGlobal->markAllRenderersDirty();
 #endif
@@ -546,7 +536,7 @@ void EntityRenderer::updateLightmap()
                                                (static_cast<uint_t>(g) << 8) | static_cast<uint_t>(b));
     }
 
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
     renderSetLightmapColors(reinterpret_cast<const std::uint32_t*>(lightmapColors.data()),
                             static_cast<int>(lightmapColors.size()));
 
@@ -561,7 +551,7 @@ void EntityRenderer::updateLightmap()
     }
     ps2TerrainLightBucket = terrainLightBucket;
     ps2TerrainLightningActive = lightningActive;
-#elif !PLATFORM_PSP
+#else
     if (lightmapTexture >= 0)
         mc->renderEngine->updateTextureSubImage(lightmapColors, 16, 16, lightmapTexture);
 #endif
@@ -578,13 +568,10 @@ void EntityRenderer::updateLightmap()
 
 void EntityRenderer::disableLightmap(double)
 {
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
     OpenGlHelper::setActiveTexture(OpenGlHelper::lightmapTexUnit);
     renderDisable(RenderCapability::Texture2D);
     OpenGlHelper::setActiveTexture(OpenGlHelper::defaultTexUnit);
-#elif PLATFORM_PSP
-    // PSP has only one texture unit (GL_TEXTURE0). Multitexture lightmap is not used.
-    // Disabling Texture2D here would incorrectly disable main terrain/GUI texturing!
 #else
     OpenGlHelper::setActiveTexture(OpenGlHelper::lightmapTexUnit);
     renderDisable(RenderCapability::Texture2D);
@@ -607,12 +594,10 @@ void EntityRenderer::disableLightmap(double)
 
 void EntityRenderer::enableLightmap(double)
 {
-#if defined(PS2_PLATFORM)
+#if defined(PS2_PLATFORM) || PLATFORM_PSP
     OpenGlHelper::setActiveTexture(OpenGlHelper::lightmapTexUnit);
     renderEnable(RenderCapability::Texture2D);
     OpenGlHelper::setActiveTexture(OpenGlHelper::defaultTexUnit);
-#elif PLATFORM_PSP
-    // PSP has only one texture unit (GL_TEXTURE0). Multitexture lightmap is not used.
 #else
     if (lightmapTexture < 0)
         return;
@@ -1268,7 +1253,7 @@ void EntityRenderer::updateCameraAndRender(float partialTicks)
     {
         WorldInfo *worldInfo = settingsWorld->getWorldInfo();
         if (!Config::isWeatherEnabled() && worldInfo != nullptr
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
             // Local weather simulation settings must not clear server rain.
             // Rain/snow and splash visibility have separate rendering options.
             && !settingsWorld->multiplayerWorld
@@ -1320,6 +1305,23 @@ void EntityRenderer::updateCameraAndRender(float partialTicks)
                     mc->gameSettings->legacyLook, true))
             {
                 updateLightmap();
+            }
+#elif PLATFORM_PSP
+            {
+                World *lmWorld = mc->theWorld;
+                const float dl = (lmWorld != nullptr) ? lmWorld->func_35464_b(1.0f) : 1.0f;
+                const int dlQ = static_cast<int>(dl * 64.0f + 0.5f);
+                const int brQ = (mc->gameSettings != nullptr) ? static_cast<int>(mc->gameSettings->ofBrightness * 100.0f + 0.5f) : 0;
+                const bool leg = (mc->gameSettings != nullptr) && mc->gameSettings->legacyLook;
+                const bool lgt = (lmWorld != nullptr) && (lmWorld->field_27172_i > 0);
+                const int wType = (lmWorld != nullptr && lmWorld->worldProvider != nullptr) ? lmWorld->worldProvider->worldType : 0;
+                static int s_lmDl = -999, s_lmBr = -999, s_lmWt = -999, s_lmTick = 0;
+                static bool s_lmLeg = false, s_lmLgt = false;
+                if (dlQ != s_lmDl || brQ != s_lmBr || leg != s_lmLeg || lgt != s_lmLgt || wType != s_lmWt || (++s_lmTick & 3) == 0)
+                {
+                    s_lmDl = dlQ; s_lmBr = brQ; s_lmLeg = leg; s_lmLgt = lgt; s_lmWt = wType;
+                    updateLightmap();
+                }
             }
 #else
             updateLightmap();
@@ -1506,14 +1508,16 @@ void EntityRenderer::updateCameraAndRender(float partialTicks)
         return;
     }
 
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     // Wii resets GX's display-copy gamma request every frame and only enables
     // it while a world frame is being drawn, which keeps the world, HUD and any
     // screen opened over it on the same curve while leaving world-less menus
-    // ungraded. PS2 has no display-copy stage, so mirror that exact scope on
-    // the per-draw grading flags: in-world stays enabled until the next frame
-    // resets it here.
+    // ungraded. On PSP, keep Legacy Look active across menus and in-world alike.
+#if PLATFORM_PSP
+    renderSetLegacyPresentationGamma(mc->gameSettings != nullptr && mc->gameSettings->legacyLook);
+#else
     renderSetLegacyPresentationGamma(false);
+#endif
 #endif
 
     anaglyphEnabled = mc->gameSettings->anaglyph;
@@ -1762,7 +1766,7 @@ void EntityRenderer::updateCameraAndRender(float partialTicks)
             const bool depthWasEnabled = true;
             renderDisable(RenderCapability::DepthTest);
             renderColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-            legacyDrawSelectionCursorCentered(mc, mouseX, mouseY, PLATFORM_CURSOR_SIZE, 300.0f);
+            legacyDrawSelectionCursorCentered(mc, screenMouseX, screenMouseY, PLATFORM_CURSOR_SIZE, 300.0f);
             if (depthWasEnabled)
                 renderEnable(RenderCapability::DepthTest);
         }
@@ -2014,7 +2018,11 @@ void EntityRenderer::renderWorld(float partialTicks, int64_t renderTimeLimitNano
         // streaming edge blends into the clear colour through setupFog the
         // same way it does on PS2/Wii -- the fogless-era CTR override that
         // forced this pass on at every distance is gone.
+#if PLATFORM_PSP
+        const bool renderSkyPass = true;
+#else
         const bool renderSkyPass = mc->gameSettings->renderDistance < 2;
+#endif
         if (renderSkyPass)
         {
             setupFog(-1, partialTicks);
@@ -2201,7 +2209,7 @@ void EntityRenderer::renderWorld(float partialTicks, int64_t renderTimeLimitNano
         bool nativeTransparentUsedFallback = false;
 #endif
         
-        if (Config::isWaterFancy())
+        if (Config::isWaterFancy() || PLATFORM_PSP)
         {
             if (mc->gameSettings->ambientOcclusion)
             {
@@ -2211,6 +2219,13 @@ void EntityRenderer::renderWorld(float partialTicks, int64_t renderTimeLimitNano
             // Renderizar a color de ataque para transparencias (depth peeling simple)
 #if !PLATFORM_NATIVE_TERRAIN_PIPELINE
             renderColorMask(false, false, false, false);
+#if PLATFORM_PSP
+            // Depth-only water pre-pass writes no color; disable texture/fog/blend
+            // so the PSP GE rasterizes depth at full fillrate.
+            renderDisable(RenderCapability::Texture2D);
+            renderDisable(RenderCapability::Fog);
+            renderDisable(RenderCapability::Blend);
+#endif
 #endif
 #if PLATFORM_NATIVE_TERRAIN_PIPELINE
             const bool nativeTransparentDepthPass = renderTerrainBeginPass(terrainTexture, RenderTerrainPass::TranslucentDepth);
@@ -2231,6 +2246,11 @@ void EntityRenderer::renderWorld(float partialTicks, int64_t renderTimeLimitNano
 #endif
             
 #if !PLATFORM_NATIVE_TERRAIN_PIPELINE
+#if PLATFORM_PSP
+            renderEnable(RenderCapability::Texture2D);
+            renderEnable(RenderCapability::Fog);
+            renderEnable(RenderCapability::Blend);
+#endif
             if (mc->gameSettings->anaglyph)
             {
                 if (anaglyphField == 0)
@@ -2369,6 +2389,14 @@ void EntityRenderer::renderWorld(float partialTicks, int64_t renderTimeLimitNano
         // Niebla para nubes
         renderDisable(RenderCapability::Fog);
         setupFog(0, partialTicks);
+#if PLATFORM_PSP
+        {
+            const float cloudFogEnd = (farPlaneDistance * 1.50f > 60.0f) ? (farPlaneDistance * 1.50f) : 60.0f;
+            const float cloudFogStart = cloudFogEnd * 0.45f;
+            renderFogf(RenderFogParameter::Start, cloudFogStart);
+            renderFogf(RenderFogParameter::End, cloudFogEnd);
+        }
+#endif
         renderEnable(RenderCapability::Fog);
 #if !PLATFORM_SKIP_CLOUDS
 #if PLATFORM_PS2 && MC_LOG_LEVEL > 2
@@ -2597,7 +2625,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                 const float dz = static_cast<float>(z - 16);
                 const float length = MathHelper::sqrt_float(dx * dx + dz * dz);
                 const int_t index = z << 5 | x;
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
                 // The camera column has dx=dz=0. Never submit NaN vertices to
                 // console-GPU clipping: they can become screen-spanning
                 // primitives.
@@ -2631,7 +2659,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
 #else
     renderBindTexture(mc->renderEngine->getTexture("/environment/snow.png"));
 #endif
-#if PLATFORM_3DS
+#if PLATFORM_3DS || PLATFORM_PSP
     // The same curtain rule as PS2, for a worse victim here: the cloud layer
     // draws right after this pass (see the renderWorld order above), and the
     // curtains are the nearest geometry in the frame. With depth writes on
@@ -2670,7 +2698,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
         Ps2OptimizationValidation::weatherDrawEnd(bytesDrawn);
     };
 #endif
-#if !PLATFORM_PS2 && !PLATFORM_3DS
+#if !PLATFORM_PS2 && !PLATFORM_3DS && !PLATFORM_PSP
     const float weatherTime = static_cast<float>(rendererUpdateCount) + partialTicks;
 #endif
 
@@ -2714,7 +2742,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                                                        JavaArithmetic::intMul(x, 45238971));
             const int_t zSeed = JavaArithmetic::intAdd(JavaArithmetic::intMul(zSquared, 418711),
                                                        JavaArithmetic::intMul(z, 13761));
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
             const unsigned int weatherSeed = ps2WeatherHash(static_cast<unsigned int>(xSeed ^ zSeed));
             const float dx = static_cast<float>(x) + 0.5f - renderPosX;
             const float dz = static_cast<float>(z) + 0.5f - renderPosZ;
@@ -2746,7 +2774,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                     tessellator->startDrawingQuads();
                 }
 
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
                 const float textureOffset = ps2RainOffset(rendererUpdateCount, partialTicks, weatherSeed);
 #else
                 const int_t animationSeed = JavaArithmetic::intAdd(
@@ -2756,7 +2784,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                     ((static_cast<float>(animationSeed & 31) + partialTicks) / 32.0f) *
                     (3.0f + random.nextFloat());
 #endif
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
                 const float opacity = ps2WeatherOpacity(distanceSquared, rainStrength, false);
 #elif PLATFORM_FLOAT_VERTEX_MATH
                 const float dx = static_cast<float>(
@@ -2777,7 +2805,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                 const float maxV = static_cast<float>(maxY) / 4.0f + textureOffset;
 
                 tessellator->setBrightness(world->getLightBrightnessForSkyBlocks(x, brightnessY, z, 0));
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
                 tessellator->setColorRGBA_F(1.0f, 1.0f, 1.0f, opacity);
 #else
                 tessellator->setColorRGBA_F(1.0f, 1.0f, 1.0f,
@@ -2813,7 +2841,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                     tessellator->startDrawingQuads();
                 }
 
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
                 // Bounded periodic motion replaces per-column software-double
                 // Gaussian sampling. Integral wrap distances keep UVs continuous.
                 const float phase = (static_cast<float>(rendererUpdateCount & 2047) + partialTicks) / 2048.0f;
@@ -2851,7 +2879,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
                 const int_t packedLight = world->getLightBrightnessForSkyBlocks(x, brightnessY, z, 0);
 
                 tessellator->setBrightness((packedLight * 3 + 15728880) / 4);
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
                 tessellator->setColorRGBA_F(1.0f, 1.0f, 1.0f, opacity);
 #else
                 tessellator->setColorRGBA_F(1.0f, 1.0f, 1.0f,
@@ -2889,7 +2917,7 @@ void EntityRenderer::renderRainSnow(float partialTicks)
     renderEnable(RenderCapability::CullFace);
     renderDisable(RenderCapability::Blend);
     renderAlphaFunc(RenderCompare::Greater, 0.1f);
-#if PLATFORM_PS2 || PLATFORM_3DS
+#if PLATFORM_PS2 || PLATFORM_3DS || PLATFORM_PSP
     renderDepthMask(true);
 #endif
     disableLightmap(static_cast<double>(partialTicks));
@@ -3292,23 +3320,25 @@ void EntityRenderer::setupFog(int fogMode, float partialTicks)
         }
 
 #if PLATFORM_CHUNK_EDGE_FOG
-        if (fogMode >= 0 && !mc->theWorld->worldProvider->isNether && !mc->theWorld->worldProvider->func_48218_b((int_t)entityliving->posX, (int_t)entityliving->posZ))
-        {
-            const float loadedEdge = (float)(platformViewDistanceVisibleRadius() * 16);
-            const float chunkFogEnd = loadedEdge > 8.0f ? loadedEdge - 8.0f : loadedEdge;
-            const float effectiveFogEnd = effectiveFar < chunkFogEnd ? effectiveFar : chunkFogEnd;
-            fogEnd = effectiveFogEnd;
-            fogStart = effectiveFogEnd * Config::getFogStart();
-        }
-#elif PLATFORM_PSP
         if (!Config::isFogOff() && fogMode >= 0 && !mc->theWorld->worldProvider->isNether && !mc->theWorld->worldProvider->func_48218_b((int_t)entityliving->posX, (int_t)entityliving->posZ))
         {
             const int_t visRadius = platformViewDistanceVisibleRadius();
             const float loadedEdge = (float)(visRadius * 16);
-            const float edgeInset = (visRadius >= 4) ? 15.0f : 6.0f;
-            const float chunkFogEnd = loadedEdge > edgeInset ? loadedEdge - edgeInset : loadedEdge;
-            fogEnd = chunkFogEnd < effectiveFar ? chunkFogEnd : effectiveFar;
-            fogStart = fogEnd * ((visRadius >= 4) ? 0.25f : 0.45f);
+#if PLATFORM_PSP
+            // Balanced Wii/LCE-style linear fog: clear close-up view with a smooth
+            // atmospheric ramp that still fully hides distant chunk edges before pop-in.
+            const float targetFogEnd = (visRadius >= 4) ? 46.0f : ((visRadius == 3) ? 34.0f : 22.0f);
+            const float fogStartFactor = (visRadius >= 4) ? 0.35f : ((visRadius == 3) ? 0.32f : 0.28f);
+            const float chunkFogEnd = targetFogEnd < loadedEdge ? targetFogEnd : loadedEdge;
+            const float effectiveFogEnd = effectiveFar < chunkFogEnd ? effectiveFar : chunkFogEnd;
+            fogEnd = effectiveFogEnd;
+            fogStart = effectiveFogEnd * std::min(Config::getFogStart(), fogStartFactor);
+#else
+            const float chunkFogEnd = loadedEdge > 8.0f ? loadedEdge - 8.0f : loadedEdge;
+            const float effectiveFogEnd = effectiveFar < chunkFogEnd ? effectiveFar : chunkFogEnd;
+            fogEnd = effectiveFogEnd;
+            fogStart = effectiveFogEnd * Config::getFogStart();
+#endif
         }
 #elif PLATFORM_CONSOLE_LOW
         if (fogMode >= 0 && !mc->theWorld->worldProvider->isNether && !mc->theWorld->worldProvider->func_48218_b((int_t)entityliving->posX, (int_t)entityliving->posZ))

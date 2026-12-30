@@ -1,5 +1,8 @@
 #include "net/minecraft/src/UiStrings.h"
 #include "GuiIngame.h"
+#if PLATFORM_PSP
+#include <psppower.h>
+#endif
 #include <cstring>
 #include "mods/ModManager.h"
 #include "platform/PlatformTuning.h"
@@ -55,7 +58,7 @@
 #include "legacy/LegacyHudLayout.h"
 #include "legacy/LegacyInterfaceSettings.h"
 #include "legacy/LegacyCraftingScreen.h"
-#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 #include "pc/render/PcLegacyHudCachePolicy.h"
 #endif
 #if defined(PS2_PLATFORM)
@@ -127,7 +130,7 @@ namespace
 		renderPopMatrix();
 	}
 
-	#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+	#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	PcLegacyHudStatusState makeHudStatusState(Minecraft *mc)
 	{
 		PcLegacyHudStatusState state{};
@@ -320,6 +323,13 @@ std::string linuxCpuModelName()
 
 std::string debugCpuName()
 {
+#if PLATFORM_PSP
+	char buf[64];
+	std::snprintf(buf, sizeof(buf), "Allegrex @ %d/%d MHz",
+		static_cast<int>(scePowerGetCpuClockFrequency()),
+		static_cast<int>(scePowerGetBusClockFrequency()));
+	return std::string(buf);
+#endif
 	std::string name;
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 	name = cpuidBrandString();
@@ -414,12 +424,22 @@ void drawDebugBoxText(FontRenderer *fr, const PlacedDebugBox &placed)
 	int_t textY = placed.y + kDebugPadY;
 	if (!placed.box.title.empty())
 	{
+#if defined(PSP_PLATFORM)
+		// Dark translucent F3 boxes already provide contrast; skipping the shadow
+		// pass halves PSP GE fillrate and display-list calls while F3 is open.
+		fr->drawString(placed.box.title, placed.x + kDebugPadX, textY, kDebugTextColor);
+#else
 		fr->drawStringWithShadow(placed.box.title, placed.x + kDebugPadX, textY, kDebugTextColor);
+#endif
 		textY += kDebugLineSpacing + kDebugTitleGap;
 	}
 	for (std::size_t i = 0; i < placed.box.lines.size(); ++i)
 	{
+#if defined(PSP_PLATFORM)
+		fr->drawString(placed.box.lines[i], placed.x + kDebugPadX, textY, kDebugTextColor);
+#else
 		fr->drawStringWithShadow(placed.box.lines[i], placed.x + kDebugPadX, textY, kDebugTextColor);
+#endif
 		textY += kDebugLineSpacing;
 	}
 }
@@ -451,7 +471,7 @@ static int_t hsbToRgb(float_t hue, float_t sat, float_t bri)
 	return 0xff000000 | (ri << 16) | (gi << 8) | bi;
 }
 
-#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 struct Ps2HudCache
 {
 	RenderStaticMesh hotbar;
@@ -493,13 +513,13 @@ GuiIngame::GuiIngame(Minecraft *minecraft)
 , pcLegacyStatusValid(false)
 , pcLegacyStatusSignature(0)
 #endif
-#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 , ps2HudCache(new Ps2HudCache())
 #endif
 , damageGuiPartialTime(0.0f)
 , prevVignetteBrightness(1.0f)
 {
-	#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+	#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	renderStaticMeshCreate(ps2HudCache->hotbar);
 	renderStaticMeshCreate(ps2HudCache->crosshair);
 	renderStaticMeshCreate(ps2HudCache->status);
@@ -515,7 +535,7 @@ GuiIngame::~GuiIngame()
 		pcLegacyHudDisplayLists = 0;
 	}
 	#endif
-	#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+	#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	if (ps2HudCache != nullptr)
 	{
 		renderStaticMeshDestroy(ps2HudCache->hotbar);
@@ -632,6 +652,55 @@ void GuiIngame::renderDebugOverlay(FontRenderer *fontRenderer, int_t screenWidth
 	// FPS box sits at the top-left; a left column carries Position / Chunk Generation
 	// / Chunk Rendering; a right column carries Version / Memory /
 	// Performance Impactors / System Specs / Usage. Every box gets its own
+
+#if defined(PSP_PLATFORM)
+	// Cache the formatted F3 layout for 10 frames (~6 Hz) on PSP so FontRenderer's
+	// stringCache gets 100% hits on 9/10 frames instead of recompiling display lists
+	// every frame as XYZ / FPS / CPU% / GPU% tick.
+	static std::vector<PlacedDebugBox> s_pspPlacedCache;
+	static int_t s_pspCacheScreenWidth = -1;
+	static unsigned int s_pspCacheAge = 10u;
+	if (!s_pspPlacedCache.empty() && s_pspCacheScreenWidth == screenWidth && s_pspCacheAge < 10u)
+	{
+		++s_pspCacheAge;
+		const auto &placed = s_pspPlacedCache;
+		// Pass 1: all translucent box backgrounds + title strips in ONE single quad batch.
+		renderEnable(RenderCapability::Blend);
+		renderDisable(RenderCapability::Texture2D);
+		renderBlendFunc(RenderBlendFactor::SrcAlpha, RenderBlendFactor::OneMinusSrcAlpha);
+		Tessellator &tess = Tessellator::instance;
+		tess.startDrawingQuads();
+		const auto emitRectBatch = [&](int_t x0, int_t y0, int_t x1, int_t y1, int_t color) {
+			const float a = static_cast<float>((color >> 24) & 0xff) / 255.0f;
+			const float r = static_cast<float>((color >> 16) & 0xff) / 255.0f;
+			const float g = static_cast<float>((color >> 8) & 0xff) / 255.0f;
+			const float b = static_cast<float>(color & 0xff) / 255.0f;
+			tess.setColorRGBA_F(r, g, b, a);
+			tess.addVertex(static_cast<double>(x0), static_cast<double>(y1), 0.0);
+			tess.addVertex(static_cast<double>(x1), static_cast<double>(y1), 0.0);
+			tess.addVertex(static_cast<double>(x1), static_cast<double>(y0), 0.0);
+			tess.addVertex(static_cast<double>(x0), static_cast<double>(y0), 0.0);
+		};
+		for (std::size_t i = 0; i < placed.size(); ++i)
+			emitRectBatch(placed[i].x, placed[i].y, placed[i].x + placed[i].w, placed[i].y + placed[i].h, kDebugBoxColor);
+		for (std::size_t i = 0; i < placed.size(); ++i)
+		{
+			if (!placed[i].box.title.empty())
+				emitRectBatch(placed[i].x, placed[i].y, placed[i].x + placed[i].w, placed[i].y + kDebugPadY + kDebugLineSpacing, kDebugTitleBoxColor);
+		}
+		tess.draw();
+		renderEnable(RenderCapability::Texture2D);
+		renderDisable(RenderCapability::Blend);
+
+		renderColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+		fontRenderer->beginTextBatch();
+		for (std::size_t i = 0; i < placed.size(); ++i)
+			drawDebugBoxText(fontRenderer, placed[i]);
+		fontRenderer->endTextBatch();
+		renderPopMatrix();
+		return;
+	}
+#endif
 
 	const std::string debugStr = mc->debug;
 	const int_t fpsCount = fpsNumberFromDebugString(debugStr);
@@ -867,6 +936,41 @@ void GuiIngame::renderDebugOverlay(FontRenderer *fontRenderer, int_t screenWidth
 		placed.push_back(p);
 	}
 
+#if defined(PSP_PLATFORM)
+	s_pspPlacedCache = placed;
+	s_pspCacheScreenWidth = screenWidth;
+	s_pspCacheAge = 1u;
+
+	// Pass 1: all box backgrounds + title strips in ONE single quad batch.
+	renderEnable(RenderCapability::Blend);
+	renderDisable(RenderCapability::Texture2D);
+	renderBlendFunc(RenderBlendFactor::SrcAlpha, RenderBlendFactor::OneMinusSrcAlpha);
+	{
+		Tessellator &tess = Tessellator::instance;
+		tess.startDrawingQuads();
+		const auto emitRectBatch = [&](int_t x0, int_t y0, int_t x1, int_t y1, int_t color) {
+			const float a = static_cast<float>((color >> 24) & 0xff) / 255.0f;
+			const float r = static_cast<float>((color >> 16) & 0xff) / 255.0f;
+			const float g = static_cast<float>((color >> 8) & 0xff) / 255.0f;
+			const float b = static_cast<float>(color & 0xff) / 255.0f;
+			tess.setColorRGBA_F(r, g, b, a);
+			tess.addVertex(static_cast<double>(x0), static_cast<double>(y1), 0.0);
+			tess.addVertex(static_cast<double>(x1), static_cast<double>(y1), 0.0);
+			tess.addVertex(static_cast<double>(x1), static_cast<double>(y0), 0.0);
+			tess.addVertex(static_cast<double>(x0), static_cast<double>(y0), 0.0);
+		};
+		for (std::size_t i = 0; i < placed.size(); ++i)
+			emitRectBatch(placed[i].x, placed[i].y, placed[i].x + placed[i].w, placed[i].y + placed[i].h, kDebugBoxColor);
+		for (std::size_t i = 0; i < placed.size(); ++i)
+		{
+			if (!placed[i].box.title.empty())
+				emitRectBatch(placed[i].x, placed[i].y, placed[i].x + placed[i].w, placed[i].y + kDebugPadY + kDebugLineSpacing, kDebugTitleBoxColor);
+		}
+		tess.draw();
+	}
+	renderEnable(RenderCapability::Texture2D);
+	renderDisable(RenderCapability::Blend);
+#else
 	// Pass 1: box backgrounds, then darker title strips on top.
 	for (std::size_t i = 0; i < placed.size(); ++i)
 		drawDebugBoxBackground(placed[i].x, placed[i].y, placed[i].w, placed[i].h);
@@ -879,6 +983,7 @@ void GuiIngame::renderDebugOverlay(FontRenderer *fontRenderer, int_t screenWidth
 						  kDebugTitleBoxColor);
 		}
 	}
+#endif
 
 	// Pass 2: text, one shared batch.
 	renderColor4f(1.0f, 1.0f, 1.0f, 1.0f);
@@ -1262,7 +1367,7 @@ void GuiIngame::drawLegacyHotbarFrame(int_t sw, int_t sh, int_t currentItem)
 	drawTexturedModalRect((x - 1) + currentItem * 20, y - 1, 0, 22, 24, 24);
 }
 
-#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 void GuiIngame::ps2RenderHotbarFrame(int_t sw, int_t sh, int_t currentItem)
 {
 	if (mc != nullptr && mc->isSplitScreenActive())
@@ -1460,7 +1565,7 @@ void GuiIngame::renderGameOverlay(float_t partialTick, bool showDebug, int_t mou
 		{
 			#if PLATFORM_PC_LEGACY
 			pcLegacyRenderHotbarFrame(sw, hudHeight, inv->currentItem);
-			#elif defined(PS2_PLATFORM)
+			#elif defined(PS2_PLATFORM) || defined(PSP_PLATFORM)
 			ps2RenderHotbarFrame(sw, hudHeight, inv->currentItem);
 			#else
 			zLevel = -90.0f;
@@ -1479,7 +1584,7 @@ void GuiIngame::renderGameOverlay(float_t partialTick, bool showDebug, int_t mou
 		renderBlendFunc(RenderBlendFactor::OneMinusDstColor, RenderBlendFactor::OneMinusSrcColor);
 		#if PLATFORM_PC_LEGACY
 		pcLegacyRenderCrosshair(sw, sh);
-		#elif defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+		#elif defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 		ps2RenderCrosshair(sw, sh);
 		#else
 		drawTexturedModalRect(sw / 2 - 7, sh / 2 - 7, 0, 0, 16, 16);
@@ -1500,11 +1605,9 @@ void GuiIngame::renderGameOverlay(float_t partialTick, bool showDebug, int_t mou
 		if (legacyUi)
 			beginLegacyHudTransform(sw, hudHeight);
 		#endif
-		#if PLATFORM_PSP
-		renderPlayerStatusHudUncached(sw, hudHeight);
-		#elif PLATFORM_PC_LEGACY
+		#if PLATFORM_PC_LEGACY
 		pcLegacyRenderPlayerStatusHud(sw, hudHeight);
-		#elif defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+		#elif defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 		ps2RenderPlayerStatusHud(sw, hudHeight);
 		#else
 		renderPlayerStatusHudUncached(sw, hudHeight);

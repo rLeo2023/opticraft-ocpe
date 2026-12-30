@@ -53,27 +53,26 @@ namespace LegacyCraftingData
 
 struct RecipeIngredient
 {
-    int_t itemId = 0;
-    int_t count = 0;
-    int_t itemDamage = -1;
+    int16_t itemId = 0;
+    int16_t count = 0;
+    int16_t itemDamage = -1;
 };
 
 struct RecipeVariant
 {
     const char *name = nullptr;
-    int_t resultId = 0;
-    int_t resultCount = 1;
-    int_t resultDamage = 0;
+    int16_t resultId = 0;
+    int16_t resultCount = 1;
+    int16_t resultDamage = 0;
     bool requiresWorkbench = false;
-    int_t gridWidth = 0;
-    int_t gridHeight = 0;
-    int_t gridItemIds[9] = {0};
-    int_t gridItemDamage[9] = {0};
-    int_t ingredientCount = 0;
+    int8_t gridWidth = 0;
+    int8_t gridHeight = 0;
+    int8_t ingredientCount = 0;
+    int16_t gridItemIds[9] = {0};
+    int16_t gridItemDamage[9] = {0};
     RecipeIngredient ingredients[6];
 
-    ItemStack *resultStack = nullptr;
-    ItemStack *gridStacks[9] = {nullptr};
+    // Stack-constructed on demand at draw time (zero permanent heap allocations / fragmentation).
 };
 
 struct RecipeGroup
@@ -89,7 +88,7 @@ struct RecipeCategory
     int_t iconDamage = 0;
     int_t groupCount = 0;
     RecipeGroup groups[16];
-    ItemStack *iconStack = nullptr;
+    // iconItemId / iconDamage are used to construct temporary ItemStack on draw.
 };
 
 static RecipeCategory s_categories[LegacyCraftingScreen::kCategoryCount];
@@ -1726,28 +1725,7 @@ void initStaticRecipes()
         }
     }
 
-        // Allocate persistent ItemStack objects for zero-allocation rendering
-    for (int c = 0; c < LegacyCraftingScreen::kCategoryCount; ++c)
-    {
-        RecipeCategory &cat = s_categories[c];
-        if (cat.iconItemId > 0)
-            cat.iconStack = new ItemStack(cat.iconItemId, 1, cat.iconDamage);
-        for (int g = 0; g < cat.groupCount; ++g)
-        {
-            RecipeGroup &grp = cat.groups[g];
-            for (int v = 0; v < grp.variantCount; ++v)
-            {
-                RecipeVariant &var = grp.variants[v];
-                if (var.resultId > 0)
-                    var.resultStack = new ItemStack(var.resultId, var.resultCount, var.resultDamage);
-                for (int s = 0; s < 9; ++s)
-                {
-                    if (var.gridItemIds[s] > 0)
-                        var.gridStacks[s] = new ItemStack(var.gridItemIds[s], 1, var.gridItemDamage[s] == -1 ? 0 : var.gridItemDamage[s]);
-                }
-            }
-        }
-    }
+    // ItemStacks are constructed on the stack during draw (zero heap allocations / fragmentation).
 
     // Precalculate s_categories2x2 with strict 2x2 non-workbench recipes
     for (int c = 0; c < LegacyCraftingScreen::kCategoryCount; ++c)
@@ -1757,7 +1735,6 @@ void initStaticRecipes()
         dstCat.name = srcCat.name;
         dstCat.iconItemId = srcCat.iconItemId;
         dstCat.iconDamage = srcCat.iconDamage;
-        dstCat.iconStack = srcCat.iconStack;
         dstCat.groupCount = 0;
 
         for (int g = 0; g < srcCat.groupCount; ++g)
@@ -1795,7 +1772,6 @@ void initStaticRecipes()
             const RecipeVariant &firstVar = dstCat.groups[0].variants[0];
             dstCat.iconItemId = firstVar.resultId;
             dstCat.iconDamage = firstVar.resultDamage;
-            dstCat.iconStack = firstVar.resultStack;
         }
     }
 
@@ -2622,7 +2598,7 @@ void LegacyCraftingScreen::updateCraftingState()
         const int slotCount = is2x2Mode ? 4 : 9;
         for (int s = 0; s < slotCount; ++s)
         {
-            if (v.gridStacks[s] != nullptr)
+            if (v.gridItemIds[s] > 0)
                 m_cachedSlotHasIngredient[s] = playerHasIngredient(v.gridItemIds[s], v.gridItemDamage[s]);
             else
                 m_cachedSlotHasIngredient[s] = true;
@@ -2904,7 +2880,7 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
                 const int sy = matrixY + r * 18;
                 drawSlotRect(sx, sy);
 
-                if (activeVariant->gridStacks[slot] != nullptr && !m_cachedSlotHasIngredient[slot])
+                if (activeVariant->gridItemIds[slot] > 0 && !m_cachedSlotHasIngredient[slot])
                 {
                     drawRect(sx + 1, sy + 1, sx + 17, sy + 17, 0x60cc2020);
                 }
@@ -2973,6 +2949,8 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
     renderEnable(RenderCapability::RescaleNormal);
     OpenGlHelper::setLightmapTextureCoords(OpenGlHelper::lightmapTexUnit, 240.0f, 240.0f);
 
+    ItemStack hoveredStorage(0, 0, 0);
+
     // 2.1 Tab icons
     for (int t = 0; t < visibleCategoryCount; ++t)
     {
@@ -2980,9 +2958,10 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
         const int_t tabX = guiLeft + 16 + t * 32;
         const bool active = (t == selectedVisibleTab);
         const int_t tabY = active ? (guiTop + 4) : (guiTop + 7);
-        if (cats[catIdx].iconStack != nullptr)
+        if (cats[catIdx].iconItemId > 0)
         {
-            itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine, cats[catIdx].iconStack,
+            ItemStack iconSt(cats[catIdx].iconItemId, 1, cats[catIdx].iconDamage);
+            itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine, &iconSt,
                                             tabX + 6, tabY + (active ? 3 : 2));
         }
     }
@@ -2997,14 +2976,19 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
         const int_t gx = carouselStartX + i * 22;
         const int_t gy = carouselY;
         const int_t varIdx = selectedVariant[selectedCategory][gIdx];
+        const RecipeVariant &rv = grp.variants[varIdx];
 
-        if (grp.variants[varIdx].resultStack != nullptr)
+        if (rv.resultId > 0)
         {
+            ItemStack resSt(rv.resultId, rv.resultCount, rv.resultDamage);
             itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine,
-                                            grp.variants[varIdx].resultStack, gx + 1, gy + 1);
+                                            &resSt, gx + 1, gy + 1);
 
             if (mouseX >= gx && mouseX < gx + 18 && mouseY >= gy && mouseY < gy + 18)
-                hoveredStack = grp.variants[varIdx].resultStack;
+            {
+                hoveredStorage = resSt;
+                hoveredStack = &hoveredStorage;
+            }
         }
     }
 
@@ -3021,24 +3005,33 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
                 const int sx = matrixX + c * 18;
                 const int sy = matrixY + r * 18;
 
-                if (activeVariant->gridStacks[slot] != nullptr)
+                if (activeVariant->gridItemIds[slot] > 0)
                 {
-                    itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine, activeVariant->gridStacks[slot], sx + 1, sy + 1);
+                    ItemStack gridSt(activeVariant->gridItemIds[slot], 1,
+                                     activeVariant->gridItemDamage[slot] == -1 ? 0 : activeVariant->gridItemDamage[slot]);
+                    itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine, &gridSt, sx + 1, sy + 1);
 
                     if (mouseX >= sx && mouseX < sx + 18 && mouseY >= sy && mouseY < sy + 18)
-                        hoveredStack = activeVariant->gridStacks[slot];
+                    {
+                        hoveredStorage = gridSt;
+                        hoveredStack = &hoveredStorage;
+                    }
                 }
             }
         }
 
         // 2.4 Result slot item
-        if (activeVariant->resultStack != nullptr)
+        if (activeVariant->resultId > 0)
         {
-            itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine, activeVariant->resultStack, resultX + 3, resultY + 3);
-            itemRenderer->renderItemOverlayIntoGUI(fontRenderer, mc->renderEngine, activeVariant->resultStack, resultX + 3, resultY + 3);
+            ItemStack resSt(activeVariant->resultId, activeVariant->resultCount, activeVariant->resultDamage);
+            itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine, &resSt, resultX + 3, resultY + 3);
+            itemRenderer->renderItemOverlayIntoGUI(fontRenderer, mc->renderEngine, &resSt, resultX + 3, resultY + 3);
 
             if (mouseX >= resultX && mouseX < resultX + 22 && mouseY >= resultY && mouseY < resultY + 22)
-                hoveredStack = activeVariant->resultStack;
+            {
+                hoveredStorage = resSt;
+                hoveredStack = &hoveredStorage;
+            }
         }
     }
 
@@ -3092,7 +3085,7 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
                 const int slot = r * cols + c;
                 const int sx = matrixX + c * 18;
                 const int sy = matrixY + r * 18;
-                if (activeVariant->gridStacks[slot] != nullptr && !m_cachedSlotHasIngredient[slot])
+                if (activeVariant->gridItemIds[slot] > 0 && !m_cachedSlotHasIngredient[slot])
                 {
                     fontRenderer->drawString("!", sx + 2, sy + 1, 0xffff20);
                 }
@@ -3132,32 +3125,39 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
             fontRenderer->drawString("^", gx + 7, (curVar > 0) ? (gy - 26) : (gy - 10), curVar > 0 ? 0x202020 : 0x808080);
 
             // Previous variant preview
-            if (curVar > 0 && grp.variants[curVar - 1].resultStack != nullptr)
+            if (curVar > 0 && grp.variants[curVar - 1].resultId > 0)
             {
+                const RecipeVariant &pv = grp.variants[curVar - 1];
+                ItemStack prevSt(pv.resultId, pv.resultCount, pv.resultDamage);
                 drawSlotRect(gx, gy - 18);
                 RenderHelper::enableGUIStandardItemLighting();
                 renderPushMatrix();
                 renderEnable(RenderCapability::RescaleNormal);
                 itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine,
-                                                grp.variants[curVar - 1].resultStack, gx + 1, gy - 17);
+                                                &prevSt, gx + 1, gy - 17);
                 renderDisable(RenderCapability::RescaleNormal);
                 RenderHelper::disableStandardItemLighting();
                 renderPopMatrix();
                 renderDisable(RenderCapability::Lighting);
 
                 if (mouseX >= gx && mouseX < gx + 18 && mouseY >= gy - 18 && mouseY < gy)
-                    hoveredStack = grp.variants[curVar - 1].resultStack;
+                {
+                    hoveredStorage = prevSt;
+                    hoveredStack = &hoveredStorage;
+                }
             }
 
             // Redraw active center slot and item inside popup
             drawSlotRect(gx, gy);
-            if (grp.variants[curVar].resultStack != nullptr)
+            if (grp.variants[curVar].resultId > 0)
             {
+                const RecipeVariant &cv = grp.variants[curVar];
+                ItemStack curSt(cv.resultId, cv.resultCount, cv.resultDamage);
                 RenderHelper::enableGUIStandardItemLighting();
                 renderPushMatrix();
                 renderEnable(RenderCapability::RescaleNormal);
                 itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine,
-                                                grp.variants[curVar].resultStack, gx + 1, gy + 1);
+                                                &curSt, gx + 1, gy + 1);
                 renderDisable(RenderCapability::RescaleNormal);
                 RenderHelper::disableStandardItemLighting();
                 renderPopMatrix();
@@ -3165,21 +3165,26 @@ void LegacyCraftingScreen::drawScreen(int_t mouseX, int_t mouseY, float_t partia
             }
 
             // Next variant preview
-            if (curVar < grp.variantCount - 1 && grp.variants[curVar + 1].resultStack != nullptr)
+            if (curVar < grp.variantCount - 1 && grp.variants[curVar + 1].resultId > 0)
             {
+                const RecipeVariant &nv = grp.variants[curVar + 1];
+                ItemStack nextSt(nv.resultId, nv.resultCount, nv.resultDamage);
                 drawSlotRect(gx, gy + 18);
                 RenderHelper::enableGUIStandardItemLighting();
                 renderPushMatrix();
                 renderEnable(RenderCapability::RescaleNormal);
                 itemRenderer->renderItemIntoGUI(fontRenderer, mc->renderEngine,
-                                                grp.variants[curVar + 1].resultStack, gx + 1, gy + 19);
+                                                &nextSt, gx + 1, gy + 19);
                 renderDisable(RenderCapability::RescaleNormal);
                 RenderHelper::disableStandardItemLighting();
                 renderPopMatrix();
                 renderDisable(RenderCapability::Lighting);
 
                 if (mouseX >= gx && mouseX < gx + 18 && mouseY >= gy + 18 && mouseY < gy + 36)
-                    hoveredStack = grp.variants[curVar + 1].resultStack;
+                {
+                    hoveredStorage = nextSt;
+                    hoveredStack = &hoveredStorage;
+                }
             }
 
             // Down indicator
@@ -3489,7 +3494,7 @@ void LegacyCraftingScreen::drawInventoryCrafting(int_t mouseX, int_t mouseY)
                 if (c >= active->gridWidth || r >= active->gridHeight)
                     continue;
                 const int idx = r * active->gridWidth + c;
-                if (active->gridStacks[idx] != nullptr && !m_cachedSlotHasIngredient[idx])
+                if (active->gridItemIds[idx] > 0 && !m_cachedSlotHasIngredient[idx])
                     tile(L.gridX[c], L.gridY[r], gridCell);
             }
         }
@@ -3560,8 +3565,12 @@ void LegacyCraftingScreen::drawInventoryCrafting(int_t mouseX, int_t mouseY)
         if (grp == nullptr)
             continue;
         const int_t v = selectedVariant[tab][g];
-        if (v >= 0 && v < grp->variantCount)
-            drawItem(grp->variants[v].resultStack, cx(L.rowX0 + kRowPitch * i), cy(kRowY), rowScale, false);
+        if (v >= 0 && v < grp->variantCount && grp->variants[v].resultId > 0)
+        {
+            const RecipeVariant &rv = grp->variants[v];
+            ItemStack st(rv.resultId, rv.resultCount, rv.resultDamage);
+            drawItem(&st, cx(L.rowX0 + kRowPitch * i), cy(kRowY), rowScale, false);
+        }
     }
     // variant list: previous / selected / next
     if (showList && selSlot >= 0 && selSlot < L.rowSlots)
@@ -3569,7 +3578,12 @@ void LegacyCraftingScreen::drawInventoryCrafting(int_t mouseX, int_t mouseY)
         for (int d = -1; d <= 1; ++d)
         {
             const int_t v = (curVar + d + curGrp->variantCount) % curGrp->variantCount;
-            drawItem(curGrp->variants[v].resultStack, cx(L.rowX0 + kRowPitch * selSlot), cy(kRowY + kListPitch * d), rowScale, false);
+            const RecipeVariant &rv = curGrp->variants[v];
+            if (rv.resultId > 0)
+            {
+                ItemStack st(rv.resultId, rv.resultCount, rv.resultDamage);
+                drawItem(&st, cx(L.rowX0 + kRowPitch * selSlot), cy(kRowY + kListPitch * d), rowScale, false);
+            }
         }
     }
     // ingredients and result
@@ -3581,10 +3595,20 @@ void LegacyCraftingScreen::drawInventoryCrafting(int_t mouseX, int_t mouseY)
             {
                 if (c >= active->gridWidth || r >= active->gridHeight)
                     continue;
-                drawItem(active->gridStacks[r * active->gridWidth + c], cx(L.gridX[c]), cy(L.gridY[r]), gridScale, false);
+                const int idx = r * active->gridWidth + c;
+                if (active->gridItemIds[idx] > 0)
+                {
+                    ItemStack st(active->gridItemIds[idx], 1,
+                                 active->gridItemDamage[idx] == -1 ? 0 : active->gridItemDamage[idx]);
+                    drawItem(&st, cx(L.gridX[c]), cy(L.gridY[r]), gridScale, false);
+                }
             }
         }
-        drawItem(active->resultStack, cx(L.resultX), cy(L.resultY), resultScale, true);
+        if (active->resultId > 0)
+        {
+            ItemStack st(active->resultId, active->resultCount, active->resultDamage);
+            drawItem(&st, cx(L.resultX), cy(L.resultY), resultScale, true);
+        }
     }
     // inventory (view only)
     if (inventory != nullptr && inventory->mainInventory != nullptr)
@@ -3630,7 +3654,7 @@ void LegacyCraftingScreen::drawInventoryCrafting(int_t mouseX, int_t mouseY)
             continue;
         const RecipeGroup *grp = modeGroup(is2x2Mode, tab, g);
         const int_t v = grp != nullptr ? selectedVariant[tab][g] : 0;
-        if (grp != nullptr && v >= 0 && v < grp->variantCount && grp->variants[v].resultStack != nullptr && !craftable(grp, v))
+        if (grp != nullptr && v >= 0 && v < grp->variantCount && grp->variants[v].resultId > 0 && !craftable(grp, v))
             wash(cx(L.rowX0 + kRowPitch * i), cy(kRowY), 16.0f * rowScale);
     }
     if (showList && selSlot >= 0 && selSlot < L.rowSlots)
@@ -3638,7 +3662,7 @@ void LegacyCraftingScreen::drawInventoryCrafting(int_t mouseX, int_t mouseY)
         for (int d = -1; d <= 1; ++d)
         {
             const int_t v = (curVar + d + curGrp->variantCount) % curGrp->variantCount;
-            if (curGrp->variants[v].resultStack == nullptr)
+            if (curGrp->variants[v].resultId <= 0)
                 continue;
             if (!craftable(curGrp, v))
                 wash(cx(L.rowX0 + kRowPitch * selSlot), cy(kRowY + kListPitch * d), 16.0f * rowScale);

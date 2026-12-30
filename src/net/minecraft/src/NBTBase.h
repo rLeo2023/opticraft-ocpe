@@ -1,14 +1,21 @@
 #pragma once
 
+#include <cstddef>
 #include <iosfwd>
 
 #include "java/Type.h"
 #include "java/String.h"
+#include "platform/PlatformConfig.h"
 
 // net.minecraft.src.NBTBase
 class NBTBase
 {
 public:
+#if PLATFORM_PSP
+	static void *operator new(std::size_t size);
+	static void operator delete(void *ptr) noexcept;
+	static void operator delete(void *ptr, std::size_t) noexcept;
+#endif
 	NBTBase();
 	explicit NBTBase(const jstring &name);
 	virtual ~NBTBase() = default;

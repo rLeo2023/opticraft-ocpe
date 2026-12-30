@@ -305,7 +305,7 @@ static const PspDecodedSample *getCachedSample(const std::string &path)
         return nullptr;
     }
 
-    s_maxSampleCacheBytes = PspBootstrap::isSlimRam() ? (3u * 1024u * 1024u) : (1024u * 1024u);
+    s_maxSampleCacheBytes = PspBootstrap::isSlimRam() ? (2u * 1024u * 1024u) : (384u * 1024u);
 
     audioLock();
     evictSampleCacheIfNeeded(decoded.byteSize);
@@ -1304,6 +1304,34 @@ void SoundManager::playSoundFX(const jstring &s, float volume, float pitch)
         return;
 
     SoundPoolEntry *entry = soundPoolSounds.getRandomSoundFromSoundPool(s);
+    if (entry == nullptr)
+    {
+        // Standard Minecraft resource packs ship random.click without separate
+        // legacy UI focus/scroll/back/action files; synthesize distinct variants
+        // via pitch/volume so menu navigation always has audible feedback.
+        if (s == "random.focus")
+        {
+            entry = soundPoolSounds.getRandomSoundFromSoundPool("random.click");
+            volume *= 0.45f;
+            pitch *= 1.35f;
+        }
+        else if (s == "random.scroll")
+        {
+            entry = soundPoolSounds.getRandomSoundFromSoundPool("random.click");
+            volume *= 0.40f;
+            pitch *= 1.45f;
+        }
+        else if (s == "random.back")
+        {
+            entry = soundPoolSounds.getRandomSoundFromSoundPool("random.click");
+            volume *= 0.75f;
+            pitch *= 0.85f;
+        }
+        else if (s == "random.action")
+        {
+            entry = soundPoolSounds.getRandomSoundFromSoundPool("random.click");
+        }
+    }
     if (entry == nullptr)
         return;
 

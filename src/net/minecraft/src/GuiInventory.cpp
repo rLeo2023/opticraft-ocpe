@@ -294,7 +294,11 @@ void GuiInventory::drawGuiContainerBackgroundLayer(float_t partialTick)
 	renderPlayer->rotationYaw     = (float_t)std::atan(f5 / 40.0f) * 40.0f;
 	renderPlayer->rotationPitch   = -(float_t)std::atan(f6 / 40.0f) * 20.0f;
 	renderPlayer->rotationYawHead = renderPlayer->rotationYaw;
+#if PLATFORM_PSP
+	renderPlayer->entityBrightness = 0.65f;
+#else
 	renderPlayer->entityBrightness = 1.0f;
+#endif
 
 	renderTranslate(0.0f, renderPlayer->yOffset, 0.0f);
 	RenderManager::instance->playerViewY = 180.0f;

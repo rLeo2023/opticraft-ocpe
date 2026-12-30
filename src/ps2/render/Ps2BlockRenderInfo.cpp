@@ -1,6 +1,6 @@
 #include "ps2/render/Ps2BlockRenderInfo.h"
 
-#ifdef PS2_PLATFORM
+#if defined(PS2_PLATFORM) || defined(PSP_PLATFORM)
 
 #include <array>
 #include <cmath>

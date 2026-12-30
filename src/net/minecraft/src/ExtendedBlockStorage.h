@@ -87,6 +87,10 @@ public:
 	void setSkylightArray(NibbleArray array);
 	NibbleArray *createBlockMSBArray();
 
+	static ExtendedBlockStorage *acquire(int_t yBase);
+	static void release(ExtendedBlockStorage *section);
+	static void purgePool();
+
 private:
 	static int_t getStorageIndex(int_t x, int_t y, int_t z)
 	{

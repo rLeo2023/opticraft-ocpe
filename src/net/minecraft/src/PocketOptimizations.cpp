@@ -21,9 +21,8 @@ int_t maxRenderDistanceFine()
 	// both defaults untouched.
 	return 64;
 #elif PLATFORM_PSP
-	// 64 MB PSP (2000/3000/Go/Street/PPSSPP) supports up to 5 chunks (80 blocks);
-	// 32 MB PSP-1000 stays capped at 2 chunks (32 blocks).
-	return PspBootstrap::isSlimRam() ? 80 : 32;
+	// 64 MB Slim supports up to 4 chunks (64 blocks); 32 MB Fat caps at 3 chunks (48 blocks).
+	return PspBootstrap::isSlimRam() ? 64 : 48;
 #elif PLATFORM_3DS
 	// This profile is already at or below 32 blocks.
 	return 32;

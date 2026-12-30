@@ -476,8 +476,8 @@ void loadAssets(RenderEngine *engine)
         MC_LOG_WARN("newfeatures", "missing newfeatures.pak beside the ELF\n");
         return;
     }
-#if PLATFORM_PS2
-    // Only discover/open the pak during boot on PS2. Uploading ~0.5 MB of New
+#if PLATFORM_PS2 || PLATFORM_PSP
+    // Only discover/open the pak during boot on PS2/PSP. Uploading ~0.5 MB of New
     // Features atlases here would keep them in GS VRAM for the title screen and
     // for every world that never enables New Features; ensureAssets() loads
     // them when such a world is actually entered.

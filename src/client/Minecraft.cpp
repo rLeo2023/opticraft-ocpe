@@ -12,6 +12,11 @@
 #include "platform/PlatformCompat.h"
 #include "platform/world/ViewDistancePolicy.h"
 #include "platform/world/StreamingFrameBudget.h"
+#if PLATFORM_PSP
+#include "psp/system/PspBootstrap.h"
+extern "C" void renderPspSetVBlankSlackCallback(void (*cb)(int budgetUs));
+static void pspVBlankSlackMeshCallback(int budgetUs);
+#endif
 #include "platform/ClientPlatformPolicy.h"
 #include "platform/Input.h"
 #include "platform/PlatformUserSettings.h"
@@ -639,6 +644,13 @@ void Minecraft::startGame()
     if (mcDataDir != nullptr)
         WorldPackReader::ensureImportDirectories(mcDataDir->toString());
     PLATFORM_BOOT_LOG(PLATFORM_BOOT_PREFIX " SaveConverter begin\n");
+#if PLATFORM_PSP
+    {
+        std::unique_ptr<File> worldsDirectory(File::open(*mcDataDir, "worlds"));
+        worldsDirectory->mkdirs();
+        saveLoader = new AnvilSaveConverter(worldsDirectory->toString());
+    }
+#else
     if (ClientPlatformPolicy::saveConverterUsesSavesSubdirectory())
     {
         std::unique_ptr<File> savesDirectory(File::open(*mcDataDir, "saves"));
@@ -648,10 +660,15 @@ void Minecraft::startGame()
     {
         saveLoader = new AnvilSaveConverter(mcDataDir->toString());
     }
+#endif
     PLATFORM_BOOT_LOG(PLATFORM_BOOT_PREFIX " SaveConverter ready\n");
     PLATFORM_BOOT_LOG(PLATFORM_BOOT_PREFIX " GameSettings begin\n");
     gameSettings = new GameSettings(this, mcDataDir->toString());
     ClientPlatformPolicy::applyGameSettingsDefaults(gameSettings);
+#if PLATFORM_PSP
+    if (gameSettings != nullptr)
+        renderSetLegacyPresentationGamma(gameSettings->legacyLook);
+#endif
     if (gameSettings != nullptr && gameSettings->videoOutputMode != VideoOutputMode::Default)
         applyVideoOutputMode(gameSettings->videoOutputMode, true);
     PLATFORM_BOOT_LOG(PLATFORM_BOOT_PREFIX " GameSettings ready\n");
@@ -987,6 +1004,33 @@ void Minecraft::shutdownMinecraftApplet()
 
 // ─── Main game loop ──────────────────────────────────────────────────────────
 
+#if PLATFORM_PSP
+static void pspVBlankSlackMeshCallback(int budgetUs)
+{
+    static bool s_inSlack = false;
+    if (s_inSlack || budgetUs < 400)
+        return;
+    Minecraft *inst = Minecraft::getMinecraft();
+    if (inst == nullptr || inst->isGamePaused || inst->theWorld == nullptr ||
+        inst->thePlayer == nullptr || inst->renderGlobal == nullptr)
+        return;
+    if (inst->renderGlobal->pendingRendererUpdateCount() <= 0)
+        return;
+
+    long_t slackCapUs = static_cast<long_t>(budgetUs);
+    if (slackCapUs > 5000)
+        slackCapUs = 5000;
+    if (!PspBootstrap::isSlimRam() && PspBootstrap::freeHeapKb() < 2200 && slackCapUs > 2000)
+        slackCapUs = 2000;
+
+    s_inSlack = true;
+    PlatformStreamingFrameBudget::setDynamicBudgetUs(slackCapUs);
+    PlatformStreamingFrameBudget::beginFrame();
+    inst->renderGlobal->updateRenderers(inst->thePlayer, false);
+    s_inSlack = false;
+}
+#endif
+
 void Minecraft::run()
 {
     running = true;
@@ -1045,6 +1089,35 @@ void Minecraft::run()
                 PcCudaAccelerator::beginFrame();
                 static int_t multiGpuFrameNumber = 0;
                 PcMultiGpuDetector::beginFrame(multiGpuFrameNumber++);
+#endif
+#if PLATFORM_PSP
+                {
+                    static bool s_slackHooked = false;
+                    if (!s_slackHooked)
+                    {
+                        renderPspSetVBlankSlackCallback(pspVBlankSlackMeshCallback);
+                        s_slackHooked = true;
+                    }
+                    // Keep the in-frame streaming budget tight so the CPU finishes
+                    // submitting the GE display list fast (preventing FPS dips while
+                    // moving); extra chunk meshing runs in parallel during GE drain
+                    // via pspVBlankSlackMeshCallback after sceGuFinish().
+                    // Keep in-frame streaming tight while moving so CPU submits the GE
+                    // display list fast (preventing FPS dips); extra chunk meshing runs
+                    // in parallel during GE drain via pspVBlankSlackMeshCallback.
+                    long_t pspBudgetUs = 2400;
+                    if (renderGlobal != nullptr)
+                    {
+                        const int_t pending = renderGlobal->pendingRendererUpdateCount();
+                        if (pending >= 12)
+                            pspBudgetUs = PspBootstrap::isSlimRam() ? 4200 : 3800;
+                        else if (pending >= 4)
+                            pspBudgetUs = 3200;
+                    }
+                    if (!PspBootstrap::isSlimRam() && PspBootstrap::freeHeapKb() < 2200)
+                        pspBudgetUs = 2200;
+                    PlatformStreamingFrameBudget::setDynamicBudgetUs(pspBudgetUs);
+                }
 #endif
                 PlatformStreamingFrameBudget::beginFrame();
                 AxisAlignedBB::clearBoundingBoxPool();
@@ -3065,6 +3138,10 @@ void Minecraft::changeWorld(World *world, const std::string &s, EntityPlayerSP *
     DynamicLights::reset();
 
     theWorld = world;
+#if PLATFORM_PSP
+    if (theWorld != nullptr && gameSettings != nullptr)
+        theWorld->setAutosavePeriod(gameSettings->ofAutoSaveTicks);
+#endif
     if (renderEngine != nullptr && world == nullptr)
         renderEngine->setBackgroundTextureLoadingEnabled(false);
 #if PLATFORM_PS2
@@ -3682,7 +3759,13 @@ bool Minecraft::switchSaveStorage(const std::string &directory)
 
     // Build the replacement before releasing the old one so a failed
     // allocation cannot leave the game without a save format.
+#if PLATFORM_PSP
+    std::unique_ptr<File> worldsSubdir(File::open(*newDir, "worlds"));
+    worldsSubdir->mkdirs();
+    ISaveFormat *newSaveLoader = new AnvilSaveConverter(worldsSubdir->toString());
+#else
     ISaveFormat *newSaveLoader = new AnvilSaveConverter(directory);
+#endif
     delete saveLoader;
     saveLoader = newSaveLoader;
 

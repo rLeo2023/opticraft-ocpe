@@ -64,7 +64,8 @@ void drawPanelTitle(FontRenderer *font, const std::string &text, int_t centerX, 
 LegacyCreateWorldScreen::LegacyCreateWorldScreen(GuiScreen *parent)
     : GuiCreateWorld(parent), difficultySlider(nullptr), legacyWorldSizeButton(nullptr),
       textFieldHeight(0), labelOffsetY(0), selectedControlIndex(0), hoveredControlIndex(-1),
-      panoramaAvailable(false)
+      panoramaAvailable(false),
+      padOpeningTurnArmed(true)
 {
 }
 
@@ -83,8 +84,10 @@ void LegacyCreateWorldScreen::initGui()
     StringTranslate *tr = StringTranslate::getInstance();
     WorldType::initialize();
     lwjgl::Keyboard::enableRepeatEvents(true);
+    controlList.clear();
     configureLayout();
     hoveredControlIndex = -1;
+    padOpeningTurnArmed = true;
     panoramaAvailable = mc != nullptr && mc->renderEngine != nullptr &&
         mc->renderEngine->hasResource(legacyPanoramaResourcePath(mc->renderEngine));
 
@@ -295,10 +298,6 @@ bool LegacyCreateWorldScreen::adjustSelection(int_t direction)
         return false;
     if (selectedControlIndex == 3 && worldSizeButton != nullptr)
     {
-#if PLATFORM_PSP
-        if (!PspBootstrap::isSlimRam())
-            return false;
-#endif
         worldSizeType = (worldSizeType + (direction > 0 ? 1 : 2)) % 3;
         limitedWorld = (worldSizeType != 0);
         updateButtonText();
@@ -378,6 +377,15 @@ void LegacyCreateWorldScreen::updateScreen()
     if (platformTextInputExclusive())
         return;
     const PlatformTextInputSnapshot pad = platformTextInputSnapshot(platformMenuPad());
+#if PLATFORM_PSP
+    // Consume stale opening-frame press so Cross/Circle from Play Game never
+    // immediately fires VirtualKeyboard/OSK or exits on frame 1 (prevents Fat crash).
+    if (padOpeningTurnArmed)
+    {
+        padOpeningTurnArmed = false;
+        return;
+    }
+#endif
 #if PLATFORM_PS2 || PLATFORM_PSP
     if ((pad.pressed & (PLATFORM_TEXT_CLOSE | PLATFORM_TEXT_SHIFT)) != 0)
     {

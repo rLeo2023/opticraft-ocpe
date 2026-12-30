@@ -15,6 +15,10 @@ public:
     void setRenderPassModel(ModelBase* modelbase);
 
     virtual void doRenderLiving(EntityLiving* entityliving, double d, double d1, double d2, float f, float f1);
+#if PLATFORM_PSP
+    static void setPspDistanceFadeAlpha(float alpha);
+    static float getPspDistanceFadeAlpha();
+#endif
 
     virtual void doRender(Entity* entity, double d, double d1, double d2, float f, float f1) override;
 

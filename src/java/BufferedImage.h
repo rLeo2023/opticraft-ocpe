@@ -32,6 +32,6 @@ public:
 	void getRGB(int_t startX, int_t startY, int_t w, int_t h, unsigned char *rgbArray) const;
 	void setRGB(int_t startX, int_t startY, int_t w, int_t h, unsigned char *rgbArray);
 
-	static BufferedImage ImageIO_read(std::istream &is);
+	static BufferedImage ImageIO_read(std::istream &is, int_t maxDim = 0);
 	BufferedImage downscaleToMax(int_t maxDim) const;
 };

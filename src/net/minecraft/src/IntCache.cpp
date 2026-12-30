@@ -5,13 +5,13 @@
 #include <stdexcept>
 #include <utility>
 
-#if PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
 #include <atomic>
 
 #include "platform/Thread.h"
 #endif
 
-#if PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
 namespace
 {
 
@@ -51,7 +51,7 @@ std::atomic<std::uintptr_t> generationThreadId{0};
 
 IntCache::Storage &IntCache::storage()
 {
-#if PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
     static Storage mainStorage;
     static Storage generationStorage;
 
@@ -75,7 +75,7 @@ IntCache::Storage &IntCache::storage()
 #endif
 }
 
-#if PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
 void IntCache::bindGenerationThread()
 {
     generationThreadId.store(PlatformThread::currentId(), std::memory_order_relaxed);
@@ -160,4 +160,15 @@ void IntCache::resetIntCache()
 
     store.inUseLargeArrays.clear();
     store.inUseSmallArrays.clear();
+
+#if PLATFORM_PSP
+    // Keep biome scratch pools tightly bounded on PSP so a single large
+    // biome query never pins megabytes of unused vectors in RAM.
+    while (store.freeLargeArrays.size() > 2u)
+        store.freeLargeArrays.pop_back();
+    while (store.freeSmallArrays.size() > 6u)
+        store.freeSmallArrays.pop_back();
+    if (store.freeLargeArrays.empty())
+        store.intCacheSize = 256;
+#endif
 }

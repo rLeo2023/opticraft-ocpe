@@ -18,6 +18,13 @@
 #endif
 
 const byte_t RegionFile::emptySector[4096] = {};
+#if PLATFORM_PSP
+namespace
+{
+    std::mutex s_pspSharedIoScratchMtx;
+    std::vector<byte_t> s_pspSharedIoScratch;
+}
+#endif
 
 // std::iostream so the same helpers work with a native random-access file or
 // the whole-file in-memory backing selected by the storage capability.
@@ -414,6 +421,10 @@ bool RegionFile::getChunkData(int_t x, int_t z, std::vector<byte_t> &out,
 
     try
     {
+#if PLATFORM_PSP
+        std::lock_guard<std::mutex> scratchLock(s_pspSharedIoScratchMtx);
+        std::vector<byte_t> &ioScratch = s_pspSharedIoScratch;
+#endif
 #if PLATFORM_REGION_RANDOM_ACCESS
         const std::size_t sectorBytes = static_cast<std::size_t>(sectorLength) * 4096u;
         ioScratch.resize(sectorBytes);
@@ -497,6 +508,10 @@ void RegionFile::write(int_t x, int_t z, const byte_t *rawData, int_t rawLength)
     {
         if (outOfBounds(x, z) || rawData == nullptr || rawLength <= 0)
             return;
+#if PLATFORM_PSP
+        std::lock_guard<std::mutex> scratchLock(s_pspSharedIoScratchMtx);
+        std::vector<byte_t> &ioScratch = s_pspSharedIoScratch;
+#endif
 
         // Compress with zlib deflate.
         uLongf compLen = compressBound((uLong)rawLength);
@@ -513,9 +528,27 @@ void RegionFile::write(int_t x, int_t z, const byte_t *rawData, int_t rawLength)
 #else
         const int compressionLevel = Z_DEFAULT_COMPRESSION;
 #endif
-        int status = compress2(reinterpret_cast<Bytef *>(ioScratch.data()), &compLen,
+        int status = Z_DATA_ERROR;
+#if PLATFORM_PSP
+        if (rawData != nullptr && rawLength > 0 && static_cast<std::size_t>(rawLength) <= PSP_ME_ZLIB_MAX_OUT &&
+            pspMeIsAvailable())
+        {
+            uint32_t meOut = 0u;
+            const uint32_t dstCap = static_cast<uint32_t>(std::min<uLongf>(compLen, PSP_ME_ZLIB_MAX_IN));
+            if (pspMeZlibDeflate(reinterpret_cast<const uint8_t *>(rawData), static_cast<uint32_t>(rawLength),
+                                 reinterpret_cast<uint8_t *>(ioScratch.data()), dstCap, &meOut))
+            {
+                compLen = static_cast<uLongf>(meOut);
+                status = Z_OK;
+            }
+        }
+#endif
+        if (status != Z_OK)
+        {
+            status = compress2(reinterpret_cast<Bytef *>(ioScratch.data()), &compLen,
                                reinterpret_cast<const Bytef *>(rawData),
                                (uLong)rawLength, compressionLevel);
+        }
         if (status != Z_OK)
             return;
 

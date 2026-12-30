@@ -12,11 +12,14 @@
 
 int main(int argc, char* argv[])
 {
-    // Ensure relative paths resolve beside the EBOOT when possible.
+    // Ensure relative paths resolve beside the EBOOT on both ms0:/ and PSP Go ef0:/.
     char cwd[512] = {};
     if (getcwd(cwd, sizeof(cwd)) != nullptr && cwd[0] != '\0')
         chdir(cwd);
 
+    const bool isEf0 = (cwd[0] == 'e' && cwd[1] == 'f' && cwd[2] == '0' && cwd[3] == ':')
+                    || (argc > 0 && argv && argv[0] && std::strncmp(argv[0], "ef0:", 4) == 0);
+    const std::string fallbackGameDir = isEf0 ? "ef0:/PSP/GAME/OptiCraft" : "ms0:/PSP/GAME/OptiCraft";
     const std::string baseDir = PlatformResources::baseDir();
     const bool mounted = AssetPak::mountFrom(baseDir);
     const std::string pakPath = baseDir + "/assets.pak";
@@ -56,7 +59,7 @@ int main(int argc, char* argv[])
 
     writeBoot("./psp_boot.txt");
     writeBoot((baseDir + "/psp_boot.txt").c_str());
-    writeBoot("ms0:/PSP/GAME/OptiCraft/psp_boot.txt");
+    writeBoot((fallbackGameDir + "/psp_boot.txt").c_str());
 
 #if MC_LOG_LEVEL > 0
     if (std::FILE* pfPerf = std::fopen("./psp_perf.txt", "w"))
@@ -67,7 +70,7 @@ int main(int argc, char* argv[])
 
     bool logOk = McLog::openSessionFile(baseDir.c_str());
     if (!logOk) logOk = McLog::openSessionFile(".");
-    if (!logOk) logOk = McLog::openSessionFile("ms0:/PSP/GAME/OptiCraft");
+    if (!logOk) logOk = McLog::openSessionFile(fallbackGameDir.c_str());
 
     MC_LOG_INFO("game", "[PSP] main() start, cwd=%s baseDir=%s mounted=%d logOk=%d\n",
                 cwd[0] ? cwd : "(unknown)", baseDir.c_str(), mounted ? 1 : 0, logOk ? 1 : 0);

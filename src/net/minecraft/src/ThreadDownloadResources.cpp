@@ -153,7 +153,17 @@ bool ThreadDownloadResources::loadPakResources(const std::string &directoryKey, 
 void ThreadDownloadResources::loadResource(const std::string &file, const std::string &s)
 {
 	if (s.empty() && AssetPak::mounted() && loadPakResources("resources", ""))
+	{
+#if PLATFORM_PSP
+		const std::string looseMusic = PlatformStorage::join(file, "music");
+		if (PlatformStorage::pathIsDirectory(looseMusic))
+			loadResource(looseMusic, "music/");
+		const std::string looseNewMusic = PlatformStorage::join(file, "newmusic");
+		if (PlatformStorage::pathIsDirectory(looseNewMusic))
+			loadResource(looseNewMusic, "newmusic/");
+#endif
 		return;
+	}
 
 	std::vector<std::string> entries;
 	if (!PlatformStorage::listPathEntries(file, entries))

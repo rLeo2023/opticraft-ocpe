@@ -26,7 +26,7 @@ WorldGenerator *BiomeGenSwamp::getRandomWorldGenForTrees(Random &random)
 
 int_t BiomeGenSwamp::getBiomeGrassColor() const
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     return ((ColorizerGrass::getGrassColorByIndex(getCachedBiomeColorIndex()) & 16711422) + 5115470) / 2;
 #else
     const double temp = (double)getFloatTemperature();
@@ -37,7 +37,7 @@ int_t BiomeGenSwamp::getBiomeGrassColor() const
 
 int_t BiomeGenSwamp::getBiomeFoliageColor() const
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     return ((ColorizerFoliage::getFoliageColorByIndex(getCachedBiomeColorIndex()) & 16711422) + 5115470) / 2;
 #else
     const double temp = (double)getFloatTemperature();

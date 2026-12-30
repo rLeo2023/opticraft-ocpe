@@ -23,8 +23,8 @@ ControlIcon controlIconTexture(Minecraft *mc, const std::string &label)
 #if PLATFORM_PS2 || PLATFORM_PSP
     constexpr const char *path = "/gui/buttons_ps2.png";
     static constexpr Entry entries[] = {
-        {"Cross", 0}, {"X", 0}, {"Circle", 1}, {"O", 1},
-        {"Square", 2}, {"Triangle", 3}, {"D-Pad", 4},
+        {"Cross", 0}, {"X", 0}, {"A", 0}, {"Circle", 1}, {"O", 1}, {"B", 1},
+        {"Square", 2}, {"Triangle", 3}, {"Y", 3}, {"D-Pad", 4},
         {"L", 5}, {"L1", 5}, {"R", 6}, {"R1", 6}, {"L2", 7}, {"R2", 8},
         {"L3", 9}, {"Analog", 9}, {"R3", 10}, {"Select", 11}, {"Start", 12},
         {"Home", 13}

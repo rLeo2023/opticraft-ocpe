@@ -2807,7 +2807,8 @@ bool RenderBlocks::renderStandardBlockWithAmbientOcclusion(Block *block, int_t i
 		return Block::canBlockGrass[aoBlockIdAt(x, y, z)];
 	};
 
-	const bool aoFullCubeBounds = block->minX == 0.0 && block->minY == 0.0 && block->minZ == 0.0 &&
+	const bool aoFullCubeBounds = Block::usesDefaultFaceCullingLookup[block->blockID] &&
+		block->minX == 0.0 && block->minY == 0.0 && block->minZ == 0.0 &&
 		block->maxX == 1.0 && block->maxY == 1.0 && block->maxZ == 1.0;
 	auto aoSideVisible = [&](int_t x, int_t y, int_t z, int_t side) -> bool {
 		if (aoFullCubeBounds) return !accessIsBlockOpaqueCube(x, y, z);

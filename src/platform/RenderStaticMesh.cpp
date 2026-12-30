@@ -16,12 +16,18 @@ void renderStaticMeshDestroy(RenderStaticMesh& mesh)
 #endif
     mesh.persistentHandle = 0;
     mesh.persistentReady = false;
+#if PLATFORM_PSP
+    renderReleaseCapturedVbo(mesh.captured);
+#endif
     mesh.captured.clear();
 }
 
 bool renderStaticMeshCompile(RenderStaticMesh& mesh, const RenderInterleavedMesh& source)
 {
     mesh.persistentReady = false;
+#if PLATFORM_PSP
+    renderReleaseCapturedVbo(mesh.captured);
+#endif
     mesh.captured.clear();
 
 #if PLATFORM_PERSISTENT_RENDER_MESH
@@ -32,7 +38,12 @@ bool renderStaticMeshCompile(RenderStaticMesh& mesh, const RenderInterleavedMesh
     }
 #endif
 
-    return renderCaptureInterleaved(source, mesh.captured, false);
+    const bool ok = renderCaptureInterleaved(source, mesh.captured, false);
+#if PLATFORM_PSP
+    if (ok)
+        renderUploadCapturedVbo(mesh.captured);
+#endif
+    return ok;
 }
 
 bool renderStaticMeshDraw(const RenderStaticMesh& mesh)

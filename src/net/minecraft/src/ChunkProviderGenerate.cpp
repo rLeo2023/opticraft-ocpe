@@ -404,7 +404,12 @@ void ChunkProviderGenerate::generateCaves(int_t chunkX, int_t chunkZ, byte_t *bl
 {
 #if !PLATFORM_SKIP_CAVE_GENERATION
 	WorldLoadTrace::step("caves");
+#if PLATFORM_PSP
+	if (!caveGenerator->generateOnPspMe(worldObj, chunkX, chunkZ, blocks))
+		caveGenerator->generate(this, worldObj, chunkX, chunkZ, blocks);
+#else
 	caveGenerator->generate(this, worldObj, chunkX, chunkZ, blocks);
+#endif
 #else
 	(void)chunkX;
 	(void)chunkZ;
@@ -416,7 +421,12 @@ void ChunkProviderGenerate::generateRavines(int_t chunkX, int_t chunkZ, byte_t *
 {
 #if !PLATFORM_SKIP_RAVINE_GENERATION
 	WorldLoadTrace::step("ravines");
+#if PLATFORM_PSP
+	if (!ravineGenerator->generateOnPspMe(worldObj, chunkX, chunkZ, blocks))
+		ravineGenerator->generate(this, worldObj, chunkX, chunkZ, blocks);
+#else
 	ravineGenerator->generate(this, worldObj, chunkX, chunkZ, blocks);
+#endif
 #else
 	(void)chunkX;
 	(void)chunkZ;

@@ -1,3 +1,4 @@
+#include "platform/RenderAPI.h"
 #include "net/minecraft/src/UiStrings.h"
 #include "GuiBetaOptions.h"
 
@@ -198,6 +199,9 @@ void GuiBetaOptions::actionPerformed(GuiButton *button)
 #endif
         ) + std::string(settings->legacyLook ? uiText("ON") : uiText("OFF"));
 		settings->saveOptions();
+#if PLATFORM_PSP
+		renderSetLegacyPresentationGamma(settings->legacyLook);
+#endif
 		if (mc != nullptr && mc->entityRenderer != nullptr)
 			mc->entityRenderer->updateWorldLightLevels();
 		return;

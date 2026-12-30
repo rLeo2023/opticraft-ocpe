@@ -265,6 +265,11 @@ bool renderCaptureInterleaved(const RenderInterleavedMesh& mesh, RenderCapturedM
 bool renderDrawCaptured(const RenderCapturedMesh& mesh);
 #if PLATFORM_PSP
 void renderUploadCapturedVbo(RenderCapturedMesh& mesh);
+bool renderUploadPspBucketsCompact16(const RenderCapturedMesh& src,
+                                     const std::uint8_t* primBuckets,
+                                     int primTotal,
+                                     const int bucketFirst[7],
+                                     RenderCapturedMesh& outMesh);
 void renderReleaseCapturedVbo(RenderCapturedMesh& mesh);
 bool renderDrawCapturedRanges(const RenderCapturedMesh& mesh, const int* firsts, const int* counts, int rangeCount);
 #endif
@@ -414,6 +419,7 @@ void renderPspSetScissor(int x, int y, int width, int height);
 void renderPspResetScissor();
 void renderPspSetLock30Fps(bool enabled);
 void renderPspTrimWorldPools();
+void renderPspPurgeVboPool();
 bool renderPspGetLock30Fps();
 void* renderPspSuspendGuForDialog();
 void renderPspResumeGuAfterDialog();

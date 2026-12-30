@@ -60,8 +60,15 @@ void pushWheel(int delta, int x, int y)
 
 void setCursorPosition(int_t x, int_t y)
 {
+    const int_t w = lwjgl::Display::getWidth();
+    const int_t h = lwjgl::Display::getHeight();
+    if (x < 0) x = 0;
+    if (x > w) x = w;
+    int_t topY = h - y - 1;
+    if (topY < 0) topY = 0;
+    if (topY > h) topY = h;
     detail::s_cursorX = x;
-    detail::s_cursorY = y;
+    detail::s_cursorY = topY;
 }
 
 bool next()

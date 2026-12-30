@@ -5,13 +5,21 @@
 
 bool PlatformStreamingFrameBudget::frameActive = false;
 long_t PlatformStreamingFrameBudget::remainingUs = 0;
+long_t PlatformStreamingFrameBudget::dynamicBudgetUs = 0;
+
+void PlatformStreamingFrameBudget::setDynamicBudgetUs(long_t budgetUs)
+{
+    dynamicBudgetUs = budgetUs;
+}
 
 void PlatformStreamingFrameBudget::beginFrame()
 {
     if (PLATFORM_STREAMING_FRAME_BUDGET_US <= 0)
         return;
     frameActive = true;
-    remainingUs = static_cast<long_t>(PLATFORM_STREAMING_FRAME_BUDGET_US);
+    remainingUs = (dynamicBudgetUs > 0)
+        ? dynamicBudgetUs
+        : static_cast<long_t>(PLATFORM_STREAMING_FRAME_BUDGET_US);
 }
 
 long_t PlatformStreamingFrameBudget::clampUs(long_t ownBudgetUs)

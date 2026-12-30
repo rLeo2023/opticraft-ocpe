@@ -47,4 +47,5 @@ private:
     int_t selectedControlIndex;
     int_t hoveredControlIndex;
     bool panoramaAvailable;
+    bool padOpeningTurnArmed;
 };

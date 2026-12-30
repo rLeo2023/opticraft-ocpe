@@ -440,7 +440,21 @@ void GameSettings::loadOptions()
 				if (key == "ofFastDebugInfo")
 					ofFastDebugInfo = value == "true";
 				if (key == "ofAutoSaveTicks")
+				{
+#if PLATFORM_PSP
+					int_t parsed = (int_t)parseIntJava(value);
+					if (parsed <= 0)
+						ofAutoSaveTicks = 0;
+					else if (parsed > 18000)
+						ofAutoSaveTicks = 6000; // Migrate legacy 40000 default to PSP 5 min default
+					else if (parsed < 3600)
+						ofAutoSaveTicks = 3600;
+					else
+						ofAutoSaveTicks = Config::limit(parsed, 3600, 18000);
+#else
 					ofAutoSaveTicks = Config::limit((int_t)parseIntJava(value), 40, 40000);
+#endif
+				}
 				if (key == "ofBetterGrass")
 					ofBetterGrass = Config::limit((int_t)parseIntJava(value), 1, 3);
 				if (key == "ofWeather")
@@ -530,7 +544,11 @@ void GameSettings::loadOptions()
 
 	legacyGuiScaleRestore = legacyUiRestoreScaleAfterLoad(
 		legacyUI, guiScale, loadedLegacyGuiScaleRestore, legacyGuiScaleRestore);
+#if PLATFORM_PSP
+	guiScale = guiScale & 3;
+#else
 	guiScale = legacyUiEffectiveGuiScale(legacyUI, legacyGuiScaleRestore);
+#endif
 
 	#if defined(CTR_PLATFORM)
 	// The input layer polls before any screen exists; the loaded toggle has

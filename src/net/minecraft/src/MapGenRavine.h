@@ -15,6 +15,10 @@ class MapGenRavine : public MapGenBase
 public:
     MapGenRavine();
 
+#if PLATFORM_PSP
+    bool generateOnPspMe(World *world, int_t chunkX, int_t chunkZ, byte_t blocks[]) override;
+#endif
+
 protected:
     void generateChunk(World *world, int_t sourceChunkX, int_t sourceChunkZ,
                        int_t targetChunkX, int_t targetChunkZ, byte_t blocks[]) override;

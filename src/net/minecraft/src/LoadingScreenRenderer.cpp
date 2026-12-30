@@ -270,6 +270,18 @@ void LoadingScreenRenderer::setLoadingProgress(int_t i)
 	renderMatrixMode(RenderMatrixMode::ModelView);
 	renderLoadIdentity();
 	renderTranslate(0.0f, 0.0f, -200.0f);
+	renderViewport(0, 0, mc->displayWidth, mc->displayHeight);
+	renderColorMask(true, true, true, true);
+	renderDepthMask(true);
+	renderDisable(RenderCapability::Fog);
+	renderDisable(RenderCapability::Lighting);
+	renderDisable(RenderCapability::CullFace);
+	renderDisable(RenderCapability::DepthTest);
+	renderDisable(RenderCapability::AlphaTest);
+	renderEnable(RenderCapability::Texture2D);
+	renderEnable(RenderCapability::Blend);
+	renderBlendFunc(RenderBlendFactor::SrcAlpha, RenderBlendFactor::OneMinusSrcAlpha);
+	renderColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 	renderClear(RenderClearMask::Color | RenderClearMask::Depth);
 	if (mc->gameSettings != nullptr && mc->gameSettings->legacyUI)
 	{

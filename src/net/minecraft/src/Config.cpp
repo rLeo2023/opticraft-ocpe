@@ -200,7 +200,7 @@ bool Config::isCustomFonts()
 
 int_t Config::getMaxRenderDistanceFine()
 {
-#if defined(PS2_PLATFORM) || defined(WII_PLATFORM) || defined(CTR_PLATFORM) || PLATFORM_PC_LEGACY
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM) || defined(CTR_PLATFORM) || PLATFORM_PC_LEGACY || PLATFORM_PSP
 	// PLATFORM_VISIBLE_CHUNK_RADIUS is authoritative on fixed-grid backends.
 	// The 3DS joins the console guard here: without it the fine-distance
 	// slider kept the desktop 256-block ceiling, so the Video Settings

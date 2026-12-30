@@ -8,6 +8,7 @@
 #include "net/minecraft/src/GameSettings.h"
 #include "net/minecraft/src/GuiButton.h"
 #include "net/minecraft/src/Minecraft.h"
+#include "net/minecraft/src/ScaledResolution.h"
 #include "net/minecraft/src/StringTranslate.h"
 #include "net/minecraft/src/World.h"
 #include "net/minecraft/src/WorldInfo.h"
@@ -23,6 +24,8 @@ enum LegacyViewButtonId
     BUTTON_DIFFICULTY = 403,
     BUTTON_MUSIC = 404,
     BUTTON_SOUND = 405,
+    BUTTON_GUI_SCALE = 406,
+    BUTTON_AUTOSAVE = 407,
     BUTTON_DONE = 499
 };
 
@@ -36,11 +39,7 @@ LegacyViewOptions::LegacyViewOptions(GuiScreen *parent, GameSettings *settingsVa
 
 void LegacyViewOptions::initGui()
 {
-#if PLATFORM_PSP
-    configureLegacyLayout(5, true, LegacyOptionsLayoutPreset::Compact);
-#else
     configureLegacyLayout(7, true, LegacyOptionsLayoutPreset::Compact);
-#endif
     const int_t x = legacyLayout.contentX;
     const int_t w = legacyLayout.contentWidth;
     const int_t h = legacyLayout.rowHeight;
@@ -73,7 +72,11 @@ void LegacyViewOptions::initGui()
         settings, EnumOptions::SOUND));
     controlList.push_back(new LegacyGuiButton(BUTTON_DONE, x, legacyLayout.rowY(6), w, h, uiText("Done")));
 #else
-    controlList.push_back(new LegacyGuiButton(BUTTON_DONE, x, legacyLayout.rowY(4), w, h, uiText("Done")));
+    controlList.push_back(new LegacyGuiButton(BUTTON_GUI_SCALE, x, legacyLayout.rowY(4), w, h,
+        settings->getKeyBinding(EnumOptions::GUI_SCALE)));
+    controlList.push_back(new LegacyGuiButton(BUTTON_AUTOSAVE, x, legacyLayout.rowY(5), w, h,
+        settings->getKeyBinding(EnumOptions::AUTOSAVE_TICKS)));
+    controlList.push_back(new LegacyGuiButton(BUTTON_DONE, x, legacyLayout.rowY(6), w, h, uiText("Done")));
 #endif
 }
 
@@ -91,6 +94,20 @@ void LegacyViewOptions::actionPerformed(GuiButton *button)
     case BUTTON_DIFFICULTY:
         settings->setOptionValue(EnumOptions::DIFFICULTY, 1);
         button->displayString = settings->getKeyBinding(EnumOptions::DIFFICULTY);
+        return;
+    case BUTTON_GUI_SCALE:
+        settings->setOptionValue(EnumOptions::GUI_SCALE, 1);
+        settings->saveOptions();
+        if (mc != nullptr)
+        {
+            ScaledResolution sr(settings, mc->displayWidth, mc->displayHeight);
+            setWorldAndResolution(mc, sr.getScaledWidth(), sr.getScaledHeight());
+        }
+        return;
+    case BUTTON_AUTOSAVE:
+        settings->setOptionValue(EnumOptions::AUTOSAVE_TICKS, 1);
+        settings->saveOptions();
+        button->displayString = settings->getKeyBinding(EnumOptions::AUTOSAVE_TICKS);
         return;
     case BUTTON_DONE:
         returnToParent();

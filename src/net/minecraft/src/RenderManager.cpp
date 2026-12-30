@@ -1,4 +1,7 @@
 #include "RenderManager.h"
+#if PLATFORM_PSP
+#include "RenderLiving.h"
+#endif
 #include "Render.h"
 #include "World.h"
 #include "Block.h"
@@ -402,6 +405,9 @@ void RenderManager::renderEntityWithPosYaw(Entity* entity, double d, double d1, 
     Render* render = getEntityRenderObject(entity);
     if (render != nullptr) {
         render->doRender(entity, d, d1, d2, f, f1);
+#if PLATFORM_PSP
+        if (RenderLiving::getPspDistanceFadeAlpha() >= 0.35f)
+#endif
         render->doRenderShadowAndFire(entity, d, d1, d2, f, f1);
     }
 }

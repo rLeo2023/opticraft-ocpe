@@ -26,6 +26,9 @@
 #include "World.h"
 #include "WorldProvider.h"
 #include "Entity.h"
+#if PLATFORM_PSP
+#include "psp/system/PspMeOffload.h"
+#endif
 
 bool Chunk::isLit = false;
 
@@ -225,7 +228,7 @@ Chunk::~Chunk()
 		delete entityQueryCaches[section];
 		entityQueryCaches[section] = nullptr;
 #endif
-		delete storageArrays[section];
+		ExtendedBlockStorage::release(storageArrays[section]);
 		storageArrays[section] = nullptr;
 	}
 }
@@ -278,7 +281,7 @@ void Chunk::setStorageArrays(ExtendedBlockStorage *const *storage, int_t count)
     for (int_t section = 0; section < SECTION_COUNT; ++section)
     {
         if (storageArrays[section] != incoming[section])
-            delete storageArrays[section];
+            ExtendedBlockStorage::release(storageArrays[section]);
         storageArrays[section] = incoming[section];
         ++blockSectionRevision[section];
     }
@@ -299,7 +302,7 @@ ExtendedBlockStorage *Chunk::ensureBlockStorage(int_t sectionY)
 	if (sectionY < 0 || sectionY >= SECTION_COUNT)
 		return nullptr;
 	if (storageArrays[sectionY] == nullptr)
-		storageArrays[sectionY] = new ExtendedBlockStorage(sectionY << 4);
+		storageArrays[sectionY] = ExtendedBlockStorage::acquire(sectionY << 4);
 	return storageArrays[sectionY];
 }
 
@@ -307,7 +310,7 @@ void Chunk::clearBlockStorage(int_t sectionY)
 {
 	if (sectionY < 0 || sectionY >= SECTION_COUNT)
 		return;
-	delete storageArrays[sectionY];
+	ExtendedBlockStorage::release(storageArrays[sectionY]);
 	storageArrays[sectionY] = nullptr;
 	++blockSectionRevision[sectionY];
 }
@@ -360,6 +363,61 @@ void Chunk::generateSkylightMap(const std::uint32_t *columnMask)
 #endif
 	const bool hasSky = worldObj != nullptr && worldObj->worldProvider != nullptr
 		&& !worldObj->worldProvider->hasNoSky;
+
+	bool usedFastSky = false;
+#if PLATFORM_PSP && PLATFORM_BATCH_INITIAL_SKYLIGHT_RENDER_UPDATES
+	if (columnMask == nullptr && hasSky && scanTop > 0 && SECTION_COUNT <= 16)
+	{
+		bool canFastSky = true;
+		const std::uint8_t *blockPtrs[16] = {};
+		std::uint8_t *skyPtrs[16] = {};
+		for (int_t s = 0; s < SECTION_COUNT; ++s)
+		{
+			ExtendedBlockStorage *sec = storageArrays[s];
+			if (sec == nullptr)
+				continue;
+			if (sec->getBlockMSBArray() != nullptr)
+			{
+				canFastSky = false;
+				break;
+			}
+			auto &lsb = sec->func_48692_g();
+			auto &sky = sec->getSkylightArray().data;
+			if (lsb.size() < 4096 || sky.size() < 2048)
+			{
+				canFastSky = false;
+				break;
+			}
+			blockPtrs[s] = reinterpret_cast<const std::uint8_t *>(lsb.data());
+			skyPtrs[s] = reinterpret_cast<std::uint8_t *>(sky.data());
+		}
+		if (canFastSky)
+		{
+			std::uint8_t opTable[256];
+			for (int i = 0; i < 256; ++i)
+			{
+				int op = Block::lightOpacity[i];
+				opTable[i] = static_cast<std::uint8_t>(op < 0 ? 0 : (op > 255 ? 255 : op));
+			}
+			std::int16_t outH[256];
+			std::uint8_t outDirty[16] = {};
+			if (pspMeInitialSkylight(SECTION_COUNT, scanTop, blockPtrs, skyPtrs, opTable, outH, outDirty))
+			{
+				for (int i = 0; i < 256; ++i)
+				{
+					precipitationHeightMap[i] = -999;
+					heightMap[i] = outH[i];
+				}
+				for (int_t s = 0; s < SECTION_COUNT; ++s)
+					initialSkylightDirty[s] = (outDirty[s] != 0);
+				initialHeightMapReady = false;
+				usedFastSky = true;
+			}
+		}
+	}
+#endif
+	if (!usedFastSky)
+	{
 
 #if PLATFORM_PRECOMPUTE_INITIAL_HEIGHTMAP
 	// Y-major skylight fill.
@@ -541,6 +599,8 @@ void Chunk::generateSkylightMap(const std::uint32_t *columnMask)
 		}
 	}
 #endif
+
+	}
 
 #if PLATFORM_BATCH_INITIAL_SKYLIGHT_RENDER_UPDATES
 	WorldLoadTrace::step("markBlocksDirty");

@@ -297,7 +297,7 @@ void ChunkGenerationScheduler::runWorker(std::size_t workerIndex)
 #if PLATFORM_ASYNC_CHUNK_GENERATION
     IChunkProvider* const workerGenerator =
         workerIndex < impl_->generators.size() ? impl_->generators[workerIndex] : nullptr;
-#if PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
     // Every GenLayer step below allocates from IntCache, which the main thread
     // also uses for sky colour, mob spawning and getBiomeGenAt(). Claim the
     // worker's own slot before the first chunk.
@@ -461,7 +461,7 @@ void ChunkGenerationScheduler::runWorker(std::size_t workerIndex)
             }
         }
 
-#if PLATFORM_PC_LEGACY || PLATFORM_WII || PLATFORM_3DS || PLATFORM_PC
+#if PLATFORM_PC_LEGACY || PLATFORM_WII || PLATFORM_3DS || PLATFORM_PC || PLATFORM_PSP
         if (ChunkProviderGenerate* generator = dynamic_cast<ChunkProviderGenerate*>(workerGenerator))
         {
             std::vector<byte_t> generatedData;
@@ -503,7 +503,7 @@ void ChunkGenerationScheduler::runWorker(std::size_t workerIndex)
         impl_->results.push_back(std::move(result));
     }
 
-#if PLATFORM_WII || PLATFORM_3DS
+#if PLATFORM_WII || PLATFORM_3DS || PLATFORM_PSP
     IntCache::unbindGenerationThread();
 #endif
 #endif

@@ -1,4 +1,7 @@
 #include "NoiseGeneratorOctaves.h"
+#if defined(PSP_PLATFORM)
+#include "psp/system/PspMeOffload.h"
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -191,6 +194,57 @@ TerrainNoiseBuffer &NoiseGeneratorOctaves::generateNoiseOctavesFloat(
 {
     const std::size_t requiredSize = checkedNoiseVolumeSize(sizeX, sizeY, sizeZ);
     noise.resize(requiredSize);
+
+#if defined(PSP_PLATFORM)
+    // Offload heavy multi-octave 3D/2D terrain noise (e.g. 5x17x5 x 8..16 octaves)
+    // to the PSP Media Engine; falls back transparently to SC on PPSSPP or when busy.
+    const int_t activeOctaves = octaves - firstOctave;
+    if (pspMeIsAvailable() &&
+        activeOctaves > 0 && activeOctaves <= PSP_ME_PERLIN3D_MAX_OCTAVES &&
+        requiredSize > 0u && requiredSize <= static_cast<std::size_t>(PSP_ME_PERLIN3D_MAX_OUT) &&
+        requiredSize * static_cast<std::size_t>(activeOctaves) >= 512u)
+    {
+        PspMePerlin3DOctave meOcts[PSP_ME_PERLIN3D_MAX_OCTAVES];
+        uint8_t mePerms[PSP_ME_PERLIN3D_MAX_OCTAVES][512];
+        const uint8_t *mePermPtrs[PSP_ME_PERLIN3D_MAX_OCTAVES];
+        perlin_real_t amp = static_cast<perlin_real_t>(skippedOctaveAmplitude(firstOctave));
+        for (int_t i = firstOctave; i < octaves; ++i)
+        {
+            const int_t slot = i - firstOctave;
+            perlin_real_t octaveX = static_cast<perlin_real_t>(x) * amp * static_cast<perlin_real_t>(scaleX);
+            const perlin_real_t octaveY = static_cast<perlin_real_t>(y) * amp * static_cast<perlin_real_t>(scaleY);
+            perlin_real_t octaveZ = static_cast<perlin_real_t>(z) * amp * static_cast<perlin_real_t>(scaleZ);
+
+            long_t wrappedX = MathHelper::floor_double_long(static_cast<double>(octaveX));
+            long_t wrappedZ = MathHelper::floor_double_long(static_cast<double>(octaveZ));
+            octaveX -= static_cast<perlin_real_t>(wrappedX);
+            octaveZ -= static_cast<perlin_real_t>(wrappedZ);
+            wrappedX %= 16777216LL;
+            wrappedZ %= 16777216LL;
+            octaveX += static_cast<perlin_real_t>(wrappedX);
+            octaveZ += static_cast<perlin_real_t>(wrappedZ);
+
+            const NoiseGeneratorPerlin &gen = *generatorCollection[static_cast<std::size_t>(i)];
+            meOcts[slot].baseX = static_cast<float>(octaveX + gen.xCoord);
+            meOcts[slot].baseY = static_cast<float>(octaveY + gen.yCoord);
+            meOcts[slot].baseZ = static_cast<float>(octaveZ + gen.zCoord);
+            meOcts[slot].scaleX = static_cast<float>(static_cast<perlin_real_t>(scaleX) * amp);
+            meOcts[slot].scaleY = static_cast<float>(static_cast<perlin_real_t>(scaleY) * amp);
+            meOcts[slot].scaleZ = static_cast<float>(static_cast<perlin_real_t>(scaleZ) * amp);
+            meOcts[slot].invAmp = 1.0f / static_cast<float>(amp);
+            meOcts[slot].pad = 0.0f;
+
+            const auto &srcPerm = gen.getPermutations();
+            for (int_t p = 0; p < 512; ++p)
+                mePerms[slot][p] = static_cast<uint8_t>(srcPerm[static_cast<std::size_t>(p)] & 0xff);
+            mePermPtrs[slot] = mePerms[slot];
+            amp *= 0.5f;
+        }
+        if (pspMePerlin3D(sizeX, sizeY, sizeZ, activeOctaves, meOcts, mePermPtrs, noise.data()))
+            return noise;
+    }
+#endif
+
     std::fill(noise.begin(), noise.end(), static_cast<terrain_noise_real_t>(0));
 
     perlin_real_t amplitude = static_cast<perlin_real_t>(skippedOctaveAmplitude(firstOctave));

@@ -426,4 +426,222 @@ int pspMeInflateZlibKernel(const uint8_t* src, uint32_t srcLen,
     return 0;
 }
 
+
+/* -------------------------------------------------------------------------- */
+/* Pure-C RFC 1950/1951 Fixed-Huffman LZ77 Zlib Deflater for PSP Media Engine */
+/* Zero malloc, zero VFPU, zero sce* calls; 100% compatible with standard     */
+/* zlib inflate / Java Minecraft RegionFile.                                  */
+/* -------------------------------------------------------------------------- */
+
+typedef struct MeBitWriter
+{
+    uint8_t* dst;
+    uint32_t cap;
+    uint32_t pos;
+    uint32_t bitBuf;
+    int      bitCount;
+    int      overflow;
+} MeBitWriter;
+
+static inline void meBwPutBits(MeBitWriter* bw, uint32_t bits, int count)
+{
+    bw->bitBuf |= (bits << bw->bitCount);
+    bw->bitCount += count;
+    while (bw->bitCount >= 8)
+    {
+        if (bw->pos >= bw->cap)
+        {
+            bw->overflow = 1;
+            bw->bitCount = 0;
+            return;
+        }
+        bw->dst[bw->pos++] = (uint8_t)(bw->bitBuf & 0xFFu);
+        bw->bitBuf >>= 8;
+        bw->bitCount -= 8;
+    }
+}
+
+static inline uint32_t meRevBits(uint32_t v, int n)
+{
+    uint32_t r = 0;
+    int i;
+    for (i = 0; i < n; ++i)
+    {
+        r = (r << 1) | (v & 1u);
+        v >>= 1;
+    }
+    return r;
+}
+
+static inline void meBwPutFixedLitLen(MeBitWriter* bw, uint32_t sym)
+{
+    if (sym <= 143u)
+        meBwPutBits(bw, meRevBits(0x30u + sym, 8), 8);
+    else if (sym <= 255u)
+        meBwPutBits(bw, meRevBits(0x190u + (sym - 144u), 9), 9);
+    else if (sym <= 279u)
+        meBwPutBits(bw, meRevBits(sym - 256u, 7), 7);
+    else
+        meBwPutBits(bw, meRevBits(0xC0u + (sym - 280u), 8), 8);
+}
+
+static inline void meBwPutFixedDist(MeBitWriter* bw, uint32_t dcode)
+{
+    meBwPutBits(bw, meRevBits(dcode, 5), 5);
+}
+
+static uint32_t meAdler32(const uint8_t* data, uint32_t len)
+{
+    uint32_t a = 1u, b = 0u;
+    uint32_t i = 0u;
+    while (i < len)
+    {
+        uint32_t chunk = len - i;
+        if (chunk > 5552u) chunk = 5552u;
+        uint32_t end = i + chunk;
+        for (; i < end; ++i)
+        {
+            a += data[i];
+            b += a;
+        }
+        a %= 65521u;
+        b %= 65521u;
+    }
+    return (b << 16) | a;
+}
+
+#define ME_DEF_HASH_BITS 11
+#define ME_DEF_HASH_SIZE (1u << ME_DEF_HASH_BITS)
+#define ME_DEF_HASH_MASK (ME_DEF_HASH_SIZE - 1u)
+
+static inline uint32_t meHash3(const uint8_t* p)
+{
+    uint32_t v = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
+    return ((v * 2654435761u) >> (32 - ME_DEF_HASH_BITS)) & ME_DEF_HASH_MASK;
+}
+
+int pspMeDeflateZlibKernel(const uint8_t* src, uint32_t srcLen, uint8_t* dst, uint32_t dstCap, uint32_t* outLen)
+{
+    static const uint16_t kLenBase[29] = {
+        3,4,5,6,7,8,9,10, 11,13,15,17, 19,23,27,31,
+        35,43,51,59, 67,83,99,115, 131,163,195,227, 258
+    };
+    static const uint8_t kLenExtra[29] = {
+        0,0,0,0,0,0,0,0, 1,1,1,1, 2,2,2,2,
+        3,3,3,3, 4,4,4,4, 5,5,5,5, 0
+    };
+    static const uint16_t kDistBase[30] = {
+        1,2,3,4, 5,7,9,13, 17,25,33,49, 65,97,129,193,
+        257,385,513,769, 1025,1537,2049,3073, 4097,6145,8193,12289, 16385,24577
+    };
+    static const uint8_t kDistExtra[30] = {
+        0,0,0,0, 1,1,2,2, 3,3,4,4, 5,5,6,6,
+        7,7,8,8, 9,9,10,10, 11,11,12,12, 13,13
+    };
+
+    /* 4 KB static hash table in BSS (safe: ME runs 1 deflate job at a time). */
+    static uint32_t s_head[ME_DEF_HASH_SIZE];
+    MeBitWriter bw;
+    uint32_t i;
+
+    if (!src || !dst || !outLen || dstCap < 10u)
+        return -1;
+
+    /* Zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (fast, valid check). */
+    dst[0] = 0x78u;
+    dst[1] = 0x01u;
+
+    bw.dst = dst;
+    bw.cap = dstCap - 4u; /* reserve 4 bytes for Adler-32 */
+    bw.pos = 2u;
+    bw.bitBuf = 0u;
+    bw.bitCount = 0;
+    bw.overflow = 0;
+
+    /* BFINAL=1 (1 bit), BTYPE=01 fixed Huffman (2 bits) -> 0b011 = 3 */
+    meBwPutBits(&bw, 3u, 3);
+
+    for (i = 0; i < ME_DEF_HASH_SIZE; ++i)
+        s_head[i] = 0xFFFFFFFFu;
+
+    i = 0u;
+    while (i < srcLen && !bw.overflow)
+    {
+        uint32_t bestLen = 0u;
+        uint32_t bestDist = 0u;
+
+        if (i + 3u <= srcLen)
+        {
+            const uint32_t h = meHash3(src + i);
+            const uint32_t cand = s_head[h];
+            s_head[h] = i;
+
+            if (cand != 0xFFFFFFFFu && i > cand)
+            {
+                const uint32_t dist = i - cand;
+                if (dist <= 32768u &&
+                    src[cand] == src[i] &&
+                    src[cand + 1u] == src[i + 1u] &&
+                    src[cand + 2u] == src[i + 2u])
+                {
+                    uint32_t maxL = srcLen - i;
+                    if (maxL > 258u) maxL = 258u;
+                    uint32_t m = 3u;
+                    while (m < maxL && src[cand + m] == src[i + m])
+                        ++m;
+                    bestLen = m;
+                    bestDist = dist;
+                }
+            }
+        }
+
+        if (bestLen >= 3u)
+        {
+            uint32_t lc = 0u;
+            while (lc < 28u && bestLen >= kLenBase[lc + 1u])
+                ++lc;
+            meBwPutFixedLitLen(&bw, 257u + lc);
+            if (kLenExtra[lc] > 0u)
+                meBwPutBits(&bw, bestLen - kLenBase[lc], kLenExtra[lc]);
+
+            uint32_t dc = 0u;
+            while (dc < 29u && bestDist >= kDistBase[dc + 1u])
+                ++dc;
+            meBwPutFixedDist(&bw, dc);
+            if (kDistExtra[dc] > 0u)
+                meBwPutBits(&bw, bestDist - kDistBase[dc], kDistExtra[dc]);
+
+            /* Insert skipped positions into hash table for better compression ratio */
+            if (bestLen <= 16u)
+            {
+                uint32_t k;
+                for (k = 1u; k < bestLen && (i + k + 3u) <= srcLen; ++k)
+                    s_head[meHash3(src + i + k)] = i + k;
+            }
+            i += bestLen;
+        }
+        else
+        {
+            meBwPutFixedLitLen(&bw, src[i]);
+            ++i;
+        }
+    }
+
+    /* End-of-block symbol (256) */
+    meBwPutFixedLitLen(&bw, 256u);
+    if (bw.bitCount > 0)
+        meBwPutBits(&bw, 0u, 8 - bw.bitCount);
+
+    if (bw.overflow || bw.pos + 4u > dstCap)
+        return -2;
+
+    const uint32_t adler = meAdler32(src, srcLen);
+    dst[bw.pos++] = (uint8_t)((adler >> 24) & 0xFFu);
+    dst[bw.pos++] = (uint8_t)((adler >> 16) & 0xFFu);
+    dst[bw.pos++] = (uint8_t)((adler >> 8) & 0xFFu);
+    dst[bw.pos++] = (uint8_t)(adler & 0xFFu);
+    *outLen = bw.pos;
+    return 0;
+}
+
 #endif /* PSP_PLATFORM */

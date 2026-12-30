@@ -398,20 +398,20 @@
 #  define PLATFORM_READ_ONLY_MIN_UNUSED_TICKS_BEFORE_UNLOAD PLATFORM_MIN_UNUSED_TICKS_BEFORE_UNLOAD
 #  define PLATFORM_PRELOAD_RADIUS_BLOCKS                (PLATFORM_PC_LEGACY ? PC_LEGACY_PRELOAD_RADIUS_BLOCKS : (PLATFORM_PSP ? 48 : 128))
 #  define PLATFORM_PLAYER_UPDATE_CHUNK_RANGE_BLOCKS     (PLATFORM_PSP ? 0 : 32)
-#  define PLATFORM_DISABLE_RUNTIME_AUTOSAVE             (PLATFORM_PSP ? 1 : 0)
+#  define PLATFORM_DISABLE_RUNTIME_AUTOSAVE             0
 #  define PLATFORM_RUNTIME_AUTOSAVE_LEVEL_DATA          1
 #  define PLATFORM_SKIP_NEW_WORLD_FULL_SAVE             (PLATFORM_PSP ? 1 : 0)
 // Vanilla Beta 1.7.3: World::autosavePeriod, in world ticks. 40 ticks is two
 // seconds, and each firing rewrites level.dat and flushes up to two dirty chunks
 // through the deflate path. Cheap against a desktop page cache; not cheap
 // against a console filesystem, which is why it is a knob now.
-#  define PLATFORM_AUTOSAVE_PERIOD_TICKS                (PLATFORM_PSP ? 600 : 40)
+#  define PLATFORM_AUTOSAVE_PERIOD_TICKS                (PLATFORM_PSP ? 6000 : 40)
 // Release 1.2.5 saves at most 24 dirty chunks during an incremental save.
 #  define PLATFORM_INCREMENTAL_CHUNK_SAVE_LIMIT         (PLATFORM_PSP ? 2 : 24)
 // Unbounded by default; the 3DS caps it (DsWorldTuning.h) because every
 // queued chunk owns a full uncompressed NBT buffer until the IO worker
 // consumes it, and on a 64 MB console a burst can outpace the worker.
-#  define PLATFORM_PENDING_SAVE_QUEUE_BYTES             0
+#  define PLATFORM_PENDING_SAVE_QUEUE_BYTES             (PLATFORM_PSP ? (384 * 1024) : 0)
 // Whether chunk meshing is bounded per frame. Off on the desktop, where
 // EntityRenderer's own time-limited retry loop is the budget and there is plenty
 // of headroom to overshoot it.
@@ -426,11 +426,11 @@
 // Only the bounded console profile keeps a streaming ring wider than its render
 // window, so nothing else can hit the wait described in Ps2MeshTuning.h.
 #  define PLATFORM_MESH_WAIT_FOR_PENDING_SOURCES        1
-#  define PLATFORM_MAX_RENDERER_UPDATES_PER_FRAME       (PLATFORM_PC_LEGACY ? PC_LEGACY_MAX_RENDERER_UPDATES_PER_FRAME : (PLATFORM_PSP ? 2 : 99))
+#  define PLATFORM_MAX_RENDERER_UPDATES_PER_FRAME       (PLATFORM_PC_LEGACY ? PC_LEGACY_MAX_RENDERER_UPDATES_PER_FRAME : (PLATFORM_PSP ? 4 : 99))
 #  define PLATFORM_COALESCE_MESH_REBUILDS               (PLATFORM_PC_LEGACY ? PC_LEGACY_COALESCE_MESH_REBUILDS : (PLATFORM_PSP ? 1 : 0))
 // Edit-latency lane (console only; see RenderGlobal::updateRenderers). 0 off.
 #  define PLATFORM_URGENT_MESH_DISTANCE_SQ              (PLATFORM_PSP ? 2304.0f : 0.0f)
-#  define PLATFORM_URGENT_MESH_BUDGET_MS                (PLATFORM_PSP ? 3 : 0)
+#  define PLATFORM_URGENT_MESH_BUDGET_MS                (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_URGENT_MESH_STEP_CAP                 64
 #  define PLATFORM_MESH_STAGING_SLOTS                   0
 #  define PLATFORM_MESH_STAGING_RESERVE_FOR_URGENT      0
@@ -438,7 +438,7 @@
 #  define PLATFORM_POPULATE_MESH_DEFER_DISTANCE_SQ      (PLATFORM_PSP ? 1.0e12f : (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_MESH_DEFER_DISTANCE_SQ : 0.0f))
 #  define PLATFORM_MAX_RENDERED_SECTIONS_PER_PASS       (PLATFORM_PSP ? 88 : 999999)
 #  define PLATFORM_CHUNK_BUILD_BLOCKS_PER_STEP          (PLATFORM_PC_LEGACY ? PC_LEGACY_CHUNK_BUILD_BLOCKS_PER_STEP : (PLATFORM_PSP ? 128 : 4096))
-#  define PLATFORM_RENDERER_UPDATE_CANDIDATES_PER_FRAME (PLATFORM_PC_LEGACY ? PC_LEGACY_RENDERER_UPDATE_CANDIDATES_PER_FRAME : (PLATFORM_PSP ? 4 : 99))
+#  define PLATFORM_RENDERER_UPDATE_CANDIDATES_PER_FRAME (PLATFORM_PC_LEGACY ? PC_LEGACY_RENDERER_UPDATE_CANDIDATES_PER_FRAME : (PLATFORM_PSP ? 8 : 99))
 #  define PLATFORM_SKIP_ENCLOSED_OPAQUE_CUBES            (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_FAST_SIMPLE_CUBE_RENDER                (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_CPU_SECTION_OCCLUSION                  0
@@ -449,15 +449,15 @@
 // trade instead, same as it does for the other geometry knobs above.
 #  define PLATFORM_FANCY_LEAVES_FACE_CULLING             ((PLATFORM_PC_LEGACY || PLATFORM_PSP) ? 1 : 0)
 #  define PLATFORM_CHUNK_BUILD_BUDGET_MS                (PLATFORM_PC_LEGACY ? PC_LEGACY_CHUNK_BUILD_BUDGET_MS : (PLATFORM_PSP ? 2 : 0))
-#  define PLATFORM_CHUNK_BUILD_STEP_US                  (PLATFORM_PC_LEGACY ? PC_LEGACY_CHUNK_BUILD_STEP_US : 0)
+#  define PLATFORM_CHUNK_BUILD_STEP_US                  (PLATFORM_PC_LEGACY ? PC_LEGACY_CHUNK_BUILD_STEP_US : (PLATFORM_PSP ? 1800 : 0))
 #  define PLATFORM_CHUNK_BUILD_TIME_CHECK_BLOCKS        32
 #  define PLATFORM_MESH_FACE_SORT                       0
 #  define PLATFORM_FACE_BUCKET_CULL                     (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_FACE_CULL_EYE_MARGIN                 (PLATFORM_PSP ? 0.25f : 0.0f)
 #  define PLATFORM_MESH_SORT_MAX_QUADS                  0
 #  define PLATFORM_ENABLE_CHUNK_PREFETCH                (PLATFORM_PC_LEGACY ? PC_LEGACY_ENABLE_CHUNK_PREFETCH : (PLATFORM_PSP ? 1 : 0))
-#  define PLATFORM_PREFETCH_CHUNK_INTERVAL_FRAMES       (PLATFORM_PC_LEGACY ? PC_LEGACY_PREFETCH_CHUNK_INTERVAL_FRAMES : (PLATFORM_PSP ? 4 : 20))
-#  define PLATFORM_PREFETCH_CHUNKS_PER_STEP             (PLATFORM_PC_LEGACY ? PC_LEGACY_PREFETCH_CHUNKS_PER_STEP : (PLATFORM_PSP ? 1 : 1))
+#  define PLATFORM_PREFETCH_CHUNK_INTERVAL_FRAMES       (PLATFORM_PC_LEGACY ? PC_LEGACY_PREFETCH_CHUNK_INTERVAL_FRAMES : (PLATFORM_PSP ? 1 : 20))
+#  define PLATFORM_PREFETCH_CHUNKS_PER_STEP             (PLATFORM_PC_LEGACY ? PC_LEGACY_PREFETCH_CHUNKS_PER_STEP : (PLATFORM_PSP ? 2 : 1))
 #  define PLATFORM_SKIP_TRANSPARENT_WORLD_PASS          0
 #  define PLATFORM_ENABLE_GREEDY_MESH                   0
 #  define PLATFORM_SKIP_ENTITY_SHADOWS                  (PLATFORM_PC_LEGACY ? PC_LEGACY_SKIP_ENTITY_SHADOWS : (PLATFORM_PSP ? 1 : 0))
@@ -468,21 +468,21 @@
 #  define PLATFORM_FAST_PARTICLE_PHYSICS                (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_PARTICLE_BRIGHTNESS_INTERVAL         (PLATFORM_PSP ? 4 : 1)
 #  define PLATFORM_BLOCK_DESTROY_PARTICLE_GRID          (PLATFORM_PSP ? 2 : 4)
-#  define PLATFORM_MAX_PARTICLES_PER_LAYER              (PLATFORM_PSP ? 64 : 4000)
+#  define PLATFORM_MAX_PARTICLES_PER_LAYER              (PLATFORM_PSP ? 32 : 4000)
 #  define PLATFORM_RANDOM_DISPLAY_PROBES                (PLATFORM_PSP ? 16 : 1000)
-#  define PLATFORM_SKIP_RAIN_SNOW                       (PLATFORM_PC_LEGACY ? PC_LEGACY_SKIP_RAIN_SNOW : (PLATFORM_PSP ? 1 : 0))
+#  define PLATFORM_SKIP_RAIN_SNOW                       (PLATFORM_PC_LEGACY ? PC_LEGACY_SKIP_RAIN_SNOW : 0)
 // Rain/snow column sweep radius around the camera, in blocks per axis.
 // -1 keeps the vanilla behaviour (10 when rain is fancy, 5 otherwise);
 // consoles pin a fixed range instead (PS2 ships 4) because every column in
 // the sweep pays a biome probe, a sky-light lookup and -- in the falling
 // half -- the tessellation and RNG work, and fog hides the far half anyway.
-#  define PLATFORM_RAIN_SNOW_RENDER_RANGE               -1
+#  define PLATFORM_RAIN_SNOW_RENDER_RANGE               (PLATFORM_PSP ? 4 : -1)
 #  define PLATFORM_SKIP_CLOUDS                          0
 #  define PLATFORM_SKIP_BLOCK_SELECTION_BOX             0
 #  define PLATFORM_ENABLE_BLOCK_RAYTRACE                1
 #  define PLATFORM_ENABLE_BLOCK_BREAK_OVERLAY           1
 #  define PLATFORM_SKIP_HAND_RENDER                     0
-#  define PLATFORM_SKIP_CAMERA_FX                       (PLATFORM_PC_LEGACY ? PC_LEGACY_SKIP_CAMERA_FX : (PLATFORM_PSP ? 1 : 0))
+#  define PLATFORM_SKIP_CAMERA_FX                       (PLATFORM_PC_LEGACY ? PC_LEGACY_SKIP_CAMERA_FX : 0)
 #  define PLATFORM_SKIP_MOB_SPAWNING                    0
 #  define PLATFORM_RANDOM_TICK_CHUNK_RADIUS             (PLATFORM_PC_LEGACY ? PC_LEGACY_RANDOM_TICK_CHUNK_RADIUS : (PLATFORM_PSP ? 2 : 7))
 // Platforms whose streaming cache IS the simulation window keep the old coupling.
@@ -504,22 +504,22 @@
 #  define PLATFORM_ENTITY_AI_FAR_RADIUS_BLOCKS           (PLATFORM_PC_LEGACY ? PC_LEGACY_ENTITY_AI_FAR_RADIUS_BLOCKS : (PLATFORM_PSP ? 32.0f : 1.0e9f))
 #  define PLATFORM_ENTITY_AI_MID_TICK_DIVISOR            (PLATFORM_PC_LEGACY ? PC_LEGACY_ENTITY_AI_MID_TICK_DIVISOR : (PLATFORM_PSP ? 2 : 1))
 #  define PLATFORM_ENTITY_AI_FAR_TICK_DIVISOR            (PLATFORM_PC_LEGACY ? PC_LEGACY_ENTITY_AI_FAR_TICK_DIVISOR : (PLATFORM_PSP ? 4 : 1))
-#  define PLATFORM_MULTIPLAYER_REMOTE_LIVING_PHYSICS_TICK_DIVISOR 1
-#  define PLATFORM_MP_ENTITY_PRUNING                     0
-#  define PLATFORM_MP_ENTITY_RETENTION_RADIUS_BLOCKS     0.0f
-#  define PLATFORM_MP_MAX_PENDING_ENTITIES               0u
-#  define PLATFORM_MP_ITEM_PHYSICS_TICK_DIVISOR          1
+#  define PLATFORM_MULTIPLAYER_REMOTE_LIVING_PHYSICS_TICK_DIVISOR (PLATFORM_PSP ? 8 : 1)
+#  define PLATFORM_MP_ENTITY_PRUNING                     (PLATFORM_PSP ? 1 : 0)
+#  define PLATFORM_MP_ENTITY_RETENTION_RADIUS_BLOCKS     (PLATFORM_PSP ? 64.0f : 0.0f)
+#  define PLATFORM_MP_MAX_PENDING_ENTITIES               (PLATFORM_PSP ? 128u : 0u)
+#  define PLATFORM_MP_ITEM_PHYSICS_TICK_DIVISOR          (PLATFORM_PSP ? 4 : 1)
 #  define PLATFORM_LIMIT_ENTITY_RENDER_DISTANCE           (PLATFORM_PC_LEGACY ? PC_LEGACY_LIMIT_ENTITY_RENDER_DISTANCE : (PLATFORM_PSP ? 1 : 0))
 #  define PLATFORM_ENTITY_RENDER_RADIUS_BLOCKS            (PLATFORM_PC_LEGACY ? PC_LEGACY_ENTITY_RENDER_RADIUS_BLOCKS : (PLATFORM_PSP ? 48.0f : 1.0e9f))
 #  define PLATFORM_PLAYER_RENDER_RADIUS_BLOCKS            PLATFORM_ENTITY_RENDER_RADIUS_BLOCKS
 // EntityCulling-style occlusion culling for the entity pass (see
 // platform/world/EntityOcclusionCache.h). Disabled on PSP so mobs never stay
 // hidden for multiple frames when turning the camera around corners/trees.
-#  define PLATFORM_ENTITY_OCCLUSION_CULLING              ((PLATFORM_PC_LEGACY || PLATFORM_PSP) ? 0 : 1)
-#  define PLATFORM_ENTITY_OCCLUSION_RAYCASTS_PER_FRAME   ((PLATFORM_PC_LEGACY || PLATFORM_PSP) ? 8 : 16)
+#  define PLATFORM_ENTITY_OCCLUSION_CULLING              (PLATFORM_PC_LEGACY ? 0 : 1)
+#  define PLATFORM_ENTITY_OCCLUSION_RAYCASTS_PER_FRAME   (PLATFORM_PSP ? 6 : (PLATFORM_PC_LEGACY ? 8 : 16))
 #  define PLATFORM_ENTITY_OCCLUSION_RECHECK_FRAMES       ((PLATFORM_PC_LEGACY || PLATFORM_PSP) ? 3 : 10)
 // Sheep wool pass cut-off (console only, see the PS2 table). 0 off.
-#  define PLATFORM_SHEEP_WOOL_LOD_DISTANCE_SQ            (PLATFORM_PSP ? 256.0f : 0.0f)
+#  define PLATFORM_SHEEP_WOOL_LOD_DISTANCE_SQ            0.0f
 #  define PLATFORM_LIMIT_ENTITY_PUSH_COLLISIONS           (PLATFORM_PC_LEGACY ? PC_LEGACY_LIMIT_ENTITY_PUSH_COLLISIONS : (PLATFORM_PSP ? 1 : 0))
 #  define PLATFORM_ENTITY_PUSH_COLLISION_RADIUS_BLOCKS   (PLATFORM_PC_LEGACY ? PC_LEGACY_ENTITY_PUSH_COLLISION_RADIUS_BLOCKS : (PLATFORM_PSP ? 8.0f : 1.0e9f))
 #  define PLATFORM_FAST_BLOCK_COLLISIONS                 (PLATFORM_PC_LEGACY ? PC_LEGACY_FAST_BLOCK_COLLISIONS : (PLATFORM_PSP ? 1 : 0))
@@ -550,12 +550,12 @@
 #  define PLATFORM_DRAGON_COLLISION_TICK_DIVISOR        (PLATFORM_PSP ? 2 : 1)
 // -1: the End streams like any other dimension (see WorldProvider::
 // getResidentChunkRadius for what a value >= 0 means).
-#  define PLATFORM_END_RESIDENT_CHUNK_RADIUS            -1
+#  define PLATFORM_END_RESIDENT_CHUNK_RADIUS            (PLATFORM_PSP ? 3 : -1)
 #  define PLATFORM_FORCE_FULLBRIGHT_TERRAIN             0
 // Generators that can produce overhangs need the sideways pass; keep it on.
 #  define PLATFORM_SEED_GAP_LIGHTING_ON_RELIGHT         (PLATFORM_PSP ? 0 : 1)
 #  define PLATFORM_SKIP_CAVE_GENERATION                 0
-#  define PLATFORM_CAVE_SOURCE_RADIUS                   (PLATFORM_PC_LEGACY ? PC_LEGACY_CAVE_SOURCE_RADIUS : 8)
+#  define PLATFORM_CAVE_SOURCE_RADIUS                   (PLATFORM_PC_LEGACY ? PC_LEGACY_CAVE_SOURCE_RADIUS : (PLATFORM_PSP ? 3 : 8))
 #  define PLATFORM_SKIP_RAVINE_GENERATION               (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_CAVE_RARITY                          (PLATFORM_PC_LEGACY ? PC_LEGACY_CAVE_RARITY : 15)
 #  define PLATFORM_FLOAT_CAVE_GENERATION                (PLATFORM_PC_LEGACY ? PC_LEGACY_FLOAT_CAVE_GENERATION : (PLATFORM_PSP ? 1 : 0))
@@ -604,20 +604,20 @@
 // See the PS2 branch above: 0 keeps the original stand-down on a tick that
 // published a column.
 #  define PLATFORM_POPULATE_STEPS_AFTER_PUBLISH        0
-#  define PLATFORM_POPULATE_BUDGET_US                  (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_BUDGET_US : (PLATFORM_PSP ? 1200 : 0))
+#  define PLATFORM_POPULATE_BUDGET_US                  (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_BUDGET_US : (PLATFORM_PSP ? 1000 : 0))
 #  define PLATFORM_POPULATE_SNOW_COLUMNS_PER_STEP      (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_SNOW_COLUMNS_PER_STEP : 256)
 #  define PLATFORM_GENERATE_MAP_FEATURES               1
 #  define PLATFORM_GENERATE_SYNC_RADIUS                1
 #  define PLATFORM_GENERATE_CHUNKS_PER_TICK            (PLATFORM_PSP ? 1 : 0)
-#  define PLATFORM_INCREMENTAL_CHUNK_GENERATION        (PLATFORM_PSP ? 1 : 0)
+#  define PLATFORM_INCREMENTAL_CHUNK_GENERATION        0
 #  define PLATFORM_GENERATION_STEPS_PER_TICK            (PLATFORM_PSP ? 16 : 0)
-#  define PLATFORM_GENERATION_BUDGET_US                 (PLATFORM_PSP ? 1800 : 0)
+#  define PLATFORM_GENERATION_BUDGET_US                 (PLATFORM_PSP ? 1500 : 0)
 // Per-frame slice of the incremental generator (ChunkProvider::serviceFrameGeneration). 0 off.
-#  define PLATFORM_GENERATION_STEPS_PER_FRAME           (PLATFORM_PSP ? 8 : 0)
-#  define PLATFORM_GENERATION_FRAME_BUDGET_US           (PLATFORM_PSP ? 0 : 0)
+#  define PLATFORM_GENERATION_STEPS_PER_FRAME           0
+#  define PLATFORM_GENERATION_FRAME_BUDGET_US           0
 // Shared per-frame cap over generation, populate and lighting (console only;
 // see platform/world/StreamingFrameBudget.h). 0 off.
-#  define PLATFORM_STREAMING_FRAME_BUDGET_US            (PLATFORM_PSP ? 4000 : 0)
+#  define PLATFORM_STREAMING_FRAME_BUDGET_US            (PLATFORM_PSP ? 1800 : 0)
 #  define PLATFORM_GENERATION_SOURCE_COLUMNS_PER_STEP   (PLATFORM_PSP ? 16 : 0)
 #  define PLATFORM_STRUCTURE_SOURCE_COLUMNS_PER_STEP    (PLATFORM_PSP ? 289 : 0)
 // MetadataChunkBlock jobs are the unit World::updatingLighting() processes on
@@ -636,7 +636,7 @@
 #  define PLATFORM_LIGHTING_BUDGET_US                   (PLATFORM_PC_LEGACY ? PC_LEGACY_LIGHTING_BUDGET_US : (PLATFORM_PSP ? 1000 : 0))
 #  define PLATFORM_LIGHTING_INTERACTIVE_BUDGET_US       (PLATFORM_PSP ? 1500 : PLATFORM_LIGHTING_BUDGET_US)
 #  define PLATFORM_LIGHTING_MERGE_SCAN                   (PLATFORM_PC_LEGACY ? PC_LEGACY_LIGHTING_MERGE_SCAN : (PLATFORM_PSP ? 64 : 5))
-#  define PLATFORM_LIGHTING_QUEUE_HARD_CAP               (PLATFORM_PSP ? 2048 : 1000000)
+#  define PLATFORM_LIGHTING_QUEUE_HARD_CAP               (PLATFORM_PSP ? 1024 : 1000000)
 #  define PLATFORM_FAST_LIGHTING_CHUNK_ACCESS              (PLATFORM_PC_LEGACY ? PC_LEGACY_FAST_LIGHTING_CHUNK_ACCESS : (PLATFORM_PSP ? 1 : 0))
 #  define PLATFORM_FLOAT_TERRAIN_NOISE                    (PLATFORM_CONSOLE_LOW || (PLATFORM_PC_LEGACY ? PC_LEGACY_FLOAT_TERRAIN_NOISE : 0))
 #  define PLATFORM_FLOAT_BIOME_NOISE                   (PLATFORM_PC_LEGACY ? PC_LEGACY_FLOAT_BIOME_NOISE : (PLATFORM_PSP ? 1 : 0))
@@ -654,9 +654,9 @@
 // Half-extent, in blocks, of the box around a freshly generated chunk outside
 // which cached StructureStarts are dropped. 0 keeps vanilla's unbounded map;
 // see MapGenStructure::trimStructureStarts and the Wii override.
-#  define PLATFORM_STRUCTURE_START_RETENTION_BLOCKS     (PLATFORM_PSP ? 144 : 0)
+#  define PLATFORM_STRUCTURE_START_RETENTION_BLOCKS     (PLATFORM_PSP ? 96 : 0)
 #  define PLATFORM_AMBIENT_RELIGHT_PROBE_INTERVAL_TICKS (PLATFORM_PSP ? 4 : 1)
-#  define PLATFORM_BIOME_CACHE_MAX_BLOCKS               (PLATFORM_PSP ? 64 : 0)
+#  define PLATFORM_BIOME_CACHE_MAX_BLOCKS               (PLATFORM_PSP ? 32 : 0)
 // Power-of-two size of MathHelper's sine table. 16 is vanilla's 65536 entries;
 // low-memory/low-CPU profiles can shrink it to keep the table cache-friendly.
 #  define PLATFORM_SIN_TABLE_BITS                      (PLATFORM_PC_LEGACY ? PC_LEGACY_SIN_TABLE_BITS : (PLATFORM_PSP ? 12 : 16))
@@ -666,7 +666,7 @@
 #  define PLATFORM_LEGACY_GUI_SCALE                    0.0
 #  define PLATFORM_LEGACY_CREATE_WORLD_PANEL_WIDTH     245
 #  define PLATFORM_FORCE_GUI_SCALE                     0
-#  define PLATFORM_NEAR_PLANE                          0.05f
+#  define PLATFORM_NEAR_PLANE                          (PLATFORM_PSP ? 0.10f : 0.05f)
 // Desktop: the F3 frame-time histogram covers a third of the screen and the
 // port has better instrumentation elsewhere. Set to 1 for vanilla behaviour.
 #  define PLATFORM_SHOW_LAGOMETER                      0
@@ -689,7 +689,7 @@
 #  define PLATFORM_MP_DEFERRED_CHUNKS                    0
 // Desktop keeps an unbounded client chunk map: RAM is not the constraint
 // there. Consoles override this to 1 in their tuning headers.
-#  define PLATFORM_MP_BOUNDED_CHUNK_CACHE               0
+#  define PLATFORM_MP_BOUNDED_CHUNK_CACHE               (PLATFORM_PSP ? 1 : 0)
 #  define PLATFORM_MP_COMPRESSED_CHUNK_CACHE_BYTES       0u
 #  define PLATFORM_MP_CHUNK_PROMOTIONS_PER_TICK          0
 #  define PLATFORM_MP_MAX_DEFERRED_CHUNKS                768u

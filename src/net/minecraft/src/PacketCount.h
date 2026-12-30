@@ -1,6 +1,9 @@
 #pragma once
 
 #include <mutex>
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+#include "platform/Mutex.h"
+#endif
 #include <unordered_map>
 
 #include "java/Type.h"
@@ -18,5 +21,9 @@ public:
 private:
 	static std::unordered_map<int_t, long_t> packetCountForID;
 	static std::unordered_map<int_t, long_t> sizeCountForID;
+#if defined(PSP_PLATFORM) || defined(PS2_PLATFORM)
+	static PlatformMutex lock;
+#else
 	static std::mutex lock;
+#endif
 };

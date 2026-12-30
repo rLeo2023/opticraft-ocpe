@@ -16,7 +16,7 @@
 #if PLATFORM_FLOAT_COLLISION_SWEEP
 #include "platform/world/PlatformCollisionSweep.h"
 #endif
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
 #include "ps2/world/Ps2EntityPointerIndex.h"
 #endif
 #include "java/Type.h"
@@ -517,7 +517,7 @@ private:
 	// profile) must not fall back to the linear std::find path: explosions
 	// spawn enough items and particles for that to become quadratic.
 	mutable std::unordered_set<const Entity *> loadedEntityPointerSet;
-#elif PLATFORM_PS2
+#elif PLATFORM_PS2 || PLATFORM_PSP
 	mutable Ps2EntityPointerIndex loadedEntityPointerIndex;
 	mutable bool loadedEntityPointerIndexOverflow = false;
 #endif
@@ -570,6 +570,9 @@ private:
 
 protected:
 	int_t autosavePeriod;
+public:
+	void setAutosavePeriod(int_t ticks) { autosavePeriod = ticks; }
+protected:
 
 public:
 	int_t difficultySetting = 0;

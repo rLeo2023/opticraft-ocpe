@@ -78,7 +78,7 @@ void Timer::updateTimer()
 	{
 		elapsedTicks = 2;
 	}
-#elif defined(CTR_PLATFORM)
+#elif defined(CTR_PLATFORM) || PLATFORM_PSP
 	// Same bound as the Wii, for the same shape: generation runs on a worker,
 	// but the publish, the populate drain, the unload and the autosave policy
 	// all land on the game thread, and the desktop's 10-tick catch-up turns

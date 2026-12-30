@@ -45,6 +45,8 @@ mcbeta_select_platform_backends(PSP_SOURCES PSP PSP PSP)
 # Exclude unused network code
 mcbeta_exclude_sources(PSP_SOURCES "[/\\]java[/\\]JavaNetwork\\.cpp$")
 
+list(APPEND PSP_SOURCES "${CMAKE_SOURCE_DIR}/src/ps2/world/Ps2EntityPointerIndex.cpp" "${CMAKE_SOURCE_DIR}/src/ps2/render/Ps2BlockRenderInfo.cpp")
+
 # Target executable
 add_executable(OptiCraft ${PSP_SOURCES})
 
@@ -119,6 +121,8 @@ set(PSP_HOT_PATH_SOURCES
     "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/NoiseGeneratorOctaves.cpp"
     "${CMAKE_SOURCE_DIR}/src/platform/RenderAPI_PSP.cpp"
     "${CMAKE_SOURCE_DIR}/src/psp/render/PspDepthOcclusion.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ps2/world/Ps2EntityPointerIndex.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ps2/render/Ps2BlockRenderInfo.cpp"
     "${CMAKE_SOURCE_DIR}/src/psp/world/PspBreezeTerrain.cpp"
     "${CMAKE_SOURCE_DIR}/src/psp/minecraft/RenderList_psp.cpp"
     "${CMAKE_SOURCE_DIR}/src/platform/audio/SoundManager_PSP.cpp"
@@ -154,6 +158,25 @@ set(PSP_HOT_PATH_SOURCES
 )
 set_source_files_properties(${PSP_HOT_PATH_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-O2;-fomit-frame-pointer;-fno-trapping-math;-ffinite-math-only;-fno-signed-zeros"
+)
+set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/NoiseGeneratorPerlin.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/NoiseGeneratorOctaves.cpp"
+    "${CMAKE_SOURCE_DIR}/src/psp/render/PspDepthOcclusion.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/MathHelper.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/Tessellator.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/ChunkCache.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/WorldRenderer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/ClippingHelper.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/RenderBlocks.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/ExtendedBlockStorage.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/Chunk.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/Frustrum.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/Vec3D.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/AxisAlignedBB.cpp"
+    "${CMAKE_SOURCE_DIR}/src/net/minecraft/src/WorldChunkManagerFast.cpp"
+    "${CMAKE_SOURCE_DIR}/src/psp/world/PspBreezeTerrain.cpp"
+    PROPERTIES COMPILE_OPTIONS "-O3;-funroll-loops;-fomit-frame-pointer;-fno-trapping-math;-ffinite-math-only;-fno-signed-zeros"
 )
 
 # Media Engine (MIST) offload TU: pure C, no VFPU, no PIC, small-data disabled (-G0).

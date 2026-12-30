@@ -32,7 +32,7 @@ std::mutex RegionFileCache::cacheMutex;
 // the entire session.
 static std::set<std::string> s_createdRegionDirs;
 
-#if PLATFORM_BOUNDED_WORLD
+#if PLATFORM_BOUNDED_WORLD || PLATFORM_PSP
 // Bound how many RegionFile objects stay open at once, and evict the least
 // recently used one (closing/flushing it) once the cache is full, instead of
 // letting it grow with every distinct 32x32 chunk area the player has ever
@@ -54,6 +54,10 @@ static std::set<std::string> s_createdRegionDirs;
 //        never fires in normal play.
 #  if PLATFORM_PS2
 static const size_t MAX_OPEN_REGIONS = 4;
+#  elif PLATFORM_PSP
+#include "psp/system/PspBootstrap.h"
+static inline size_t pspMaxOpenRegions() { return PspBootstrap::isSlimRam() ? 4u : 2u; }
+#define MAX_OPEN_REGIONS pspMaxOpenRegions()
 #  else
 static const size_t MAX_OPEN_REGIONS = 16;
 #  endif
@@ -115,13 +119,13 @@ std::shared_ptr<RegionFile> RegionFileCache::acquireRegionFile(const std::string
     auto it = cache.find(path);
     if (it != cache.end())
     {
-#if PLATFORM_BOUNDED_WORLD
+#if PLATFORM_BOUNDED_WORLD || PLATFORM_PSP
         touchRegionLru(path);
 #endif
         return it->second;
     }
 
-#if PLATFORM_BOUNDED_WORLD
+#if PLATFORM_BOUNDED_WORLD || PLATFORM_PSP
     // A worker can retain a shared reference while it inflates a chunk. Never
     // evict that RegionFile out from under the operation; choose another LRU
     // entry instead. With one Wii chunk worker there is normally at most one
@@ -158,7 +162,7 @@ std::shared_ptr<RegionFile> RegionFileCache::acquireRegionFile(const std::string
 
     std::shared_ptr<RegionFile> rf = std::make_shared<RegionFile>(path, readOnly);
     cache[path] = rf;
-#if PLATFORM_BOUNDED_WORLD
+#if PLATFORM_BOUNDED_WORLD || PLATFORM_PSP
     touchRegionLru(path);
 #endif
     return rf;
@@ -171,7 +175,7 @@ void RegionFileCache::clearCache()
         pair.second->close();
     cache.clear();
     s_createdRegionDirs.clear();
-#if PLATFORM_BOUNDED_WORLD
+#if PLATFORM_BOUNDED_WORLD || PLATFORM_PSP
     s_regionLru.clear();
 #endif
 }

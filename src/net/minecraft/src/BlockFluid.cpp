@@ -166,13 +166,13 @@ bool BlockFluid::shouldSideBeRendered(IBlockAccess *iblockaccess, int_t i, int_t
 	{
 		return false;
 	}
-	if (l == 1)
-	{
-		return true;
-	}
 	if (material == Material::ice)
 	{
 		return false;
+	}
+	if (l == 1)
+	{
+		return true;
 	}
 	else
 	{
@@ -406,7 +406,7 @@ float BlockFluid::getFlowDirectionFloat(IBlockAccess *iblockaccess, int_t i, int
 	{
 		return -1000.0f;
 	}
-#if PLATFORM_WII
+#if PLATFORM_WII || PLATFORM_PSP
 	return ::atan2f(flowZ, flowX) - 1.5707963267948966f;
 #else
 	return std::atan2(flowZ, flowX) - 1.5707963267948966f;

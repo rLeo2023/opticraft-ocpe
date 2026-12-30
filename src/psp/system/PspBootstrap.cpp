@@ -9,14 +9,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <malloc.h>
+#include <algorithm>
 #include <cstring>
 
 #include "platform/Resources.h"
 
-// PRX module attributes + VFPU enabled + 4096 KB reserved for kernel/OSK/Netconf/Sleep modules
+// PRX module attributes + VFPU enabled + 2048 KB reserved for kernel/OSK/Netconf/Sleep modules
 PSP_MODULE_INFO("OptiCraft", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
-PSP_HEAP_SIZE_KB(-4096);
+PSP_HEAP_SIZE_KB(-8192);
 
 namespace
 {
@@ -28,6 +29,7 @@ namespace
     bool s_callbacksInstalled = false;
     bool s_isSlimRam = false;
     bool s_ramProbed = false;
+    std::size_t s_heapTotalBytes = 0;
 
     // NEVER call sceKernelExitGame() directly inside exit callback (can corrupt flash1: on real PSP)
     int pspExitCallback(int /*arg1*/, int /*arg2*/, void* /*common*/)
@@ -102,25 +104,44 @@ namespace PspBootstrap
         if (!s_ramProbed)
         {
             s_ramProbed = true;
-            using AllocFn = void* (*)(std::size_t);
-            using FreeFn = void (*)(void*);
-            static AllocFn allocSlot = std::malloc;
-            static FreeFn freeSlot = std::free;
-            AllocFn alloc = *static_cast<AllocFn volatile*>(&allocSlot);
-            FreeFn release = *static_cast<FreeFn volatile*>(&freeSlot);
-            const std::size_t probeBytes = 24u * 1024u * 1024u;
-            void* p = alloc(probeBytes);
-            if (p != nullptr)
+            // Zero-malloc detection: never call malloc(24 MB) at boot because newlib
+            // sbrk() permanently claims memory from PSP_MEMORY_PARTITION_USER and
+            // triggers 0x80020190 (SCE_KERNEL_ERROR_NO_MEMORY) in sceKernelCreateThread.
+            // Keep PSP-1000 safe defaults unless > 20 MB is free in kernel partition.
+            const std::size_t kernelFreeAtBoot = static_cast<std::size_t>(sceKernelTotalFreeMemSize());
+            const std::size_t kernelMaxAtBoot = static_cast<std::size_t>(sceKernelMaxFreeMemSize());
+            // With PSP_HEAP_SIZE_KB(-8192), newlib CRT0 pre-allocates the heap block
+            // BEFORE main() runs, leaving only the 8 MB reserve in sceKernelTotalFreeMemSize().
+            // Test whether the pre-allocated heap holds > 20 MB (PSP-2000/3000/Go/PPSSPP)
+            // vs <= 16 MB (PSP-1000).
+            if (kernelFreeAtBoot > 20u * 1024u * 1024u)
             {
-                volatile unsigned char* b = static_cast<volatile unsigned char*>(p);
-                b[0] = 1;
-                b[probeBytes - 1] = 1;
-                release(p);
                 s_isSlimRam = true;
+                s_heapTotalBytes = kernelFreeAtBoot;
             }
             else
             {
-                s_isSlimRam = false;
+                void* probe = std::malloc(20u * 1024u * 1024u);
+                if (probe != nullptr)
+                {
+                    s_isSlimRam = true;
+                    std::free(probe);
+                }
+                else
+                {
+                    s_isSlimRam = false;
+                }
+                s_heapTotalBytes = s_isSlimRam ? (40u * 1024u * 1024u) : (9u * 1024u * 1024u);
+            }
+            if (FILE* f = std::fopen("wifi_diag.txt", "a"))
+            {
+                std::fprintf(f, "[boot_mem] slim=%d beforeFree=%u afterFree=%u maxFree=%u\n",
+                             s_isSlimRam ? 1 : 0,
+                             static_cast<unsigned int>(kernelFreeAtBoot),
+                             static_cast<unsigned int>(sceKernelTotalFreeMemSize()),
+                             static_cast<unsigned int>(kernelMaxAtBoot));
+                std::fflush(f);
+                std::fclose(f);
             }
         }
 
@@ -138,6 +159,19 @@ namespace PspBootstrap
             s_resumePending = false;
             // Re-apply active CPU/Bus clock profile after Sleep/Resume
             scePowerSetClockFrequency(s_targetCpuMhz, s_targetCpuMhz, s_targetBusMhz);
+        }
+        // Periodically verify the clock stays at 333/166 MHz when CFW (e.g. ARK-4 Auto)
+        // or system dialogs reset it after boot.
+        static unsigned int s_lastClockCheckUs = 0;
+        const unsigned int nowUs = sceKernelGetSystemTimeLow();
+        if (nowUs - s_lastClockCheckUs >= 2000000u)
+        {
+            s_lastClockCheckUs = nowUs;
+            if (scePowerGetCpuClockFrequency() < s_targetCpuMhz ||
+                scePowerGetBusClockFrequency() < s_targetBusMhz)
+            {
+                scePowerSetClockFrequency(s_targetCpuMhz, s_targetCpuMhz, s_targetBusMhz);
+            }
         }
     }
 
@@ -171,18 +205,34 @@ namespace PspBootstrap
         return s_isSlimRam;
     }
 
-    // Non-invasive cached free-heap report (avoids 8 MB malloc/free spikes every 500 ms).
+    // Non-invasive cached free-heap report reflecting real remaining C++ heap headroom.
     int freeHeapKb()
     {
         static int cached = -1;
         static unsigned int cachedAt = 0;
         const unsigned int now = sceKernelGetSystemTimeLow();
-        if (cached >= 0 && (now - cachedAt) < 500000u)
+        if (cached >= 0 && (now - cachedAt) < 250000u)
             return cached;
         const struct mallinfo mi = mallinfo();
-        const unsigned int heapFreeKb = static_cast<unsigned int>(mi.fordblks > 0 ? mi.fordblks : 0) / 1024u;
-        const unsigned int sysFreeKb = static_cast<unsigned int>(sceKernelTotalFreeMemSize()) / 1024u;
-        cached = static_cast<int>(heapFreeKb + sysFreeKb);
+        const std::size_t usedBytes = (mi.uordblks > 0) ? static_cast<std::size_t>(mi.uordblks) : 0u;
+        const std::size_t arenaBytes = (mi.arena > 0) ? static_cast<std::size_t>(mi.arena) : usedBytes;
+        const std::size_t freeInArena = (mi.fordblks > 0) ? static_cast<std::size_t>(mi.fordblks) : 0u;
+        if (s_heapTotalBytes > 0)
+        {
+            // Uncommitted bytes above sbrk() are guaranteed contiguous; bytes trapped in
+            // mi.fordblks can be fragmented after long infinite-world walks. Discount
+            // fordblks conservatively so VBO pool purge & display-list eviction fire
+            // BEFORE fragmentation causes std::bad_alloc.
+            const std::size_t uncommitted = (s_heapTotalBytes > arenaBytes) ? (s_heapTotalBytes - arenaBytes) : 0u;
+            const std::size_t effectiveFree = uncommitted + (freeInArena / 3u);
+            const std::size_t totalFree = (s_heapTotalBytes > usedBytes) ? (s_heapTotalBytes - usedBytes) : 0u;
+            cached = static_cast<int>(std::min(effectiveFree, totalFree) / 1024u);
+        }
+        else
+        {
+            const unsigned int heapFreeKb = static_cast<unsigned int>(mi.fordblks > 0 ? mi.fordblks : 0) / 1024u;
+            cached = static_cast<int>(heapFreeKb);
+        }
         cachedAt = now;
         return cached;
     }

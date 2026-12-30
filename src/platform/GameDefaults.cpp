@@ -76,7 +76,11 @@ const PlatformGameDefaults& platformGameDefaults()
 #else
         d.smoothFps = true;
 #endif
+#if PLATFORM_PSP
+        d.autoSaveTicks = 6000;
+#else
         d.autoSaveTicks = 40000;
+#endif
         d.weather = false;
 #if PLATFORM_PC_LEGACY
         d.sky = false;

@@ -15,6 +15,23 @@
 
 
 
+#if PLATFORM_PSP
+namespace
+{
+    float s_pspDistanceFadeAlpha = 1.0f;
+}
+void RenderLiving::setPspDistanceFadeAlpha(float alpha)
+{
+    if (alpha < 0.0f) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    s_pspDistanceFadeAlpha = alpha;
+}
+float RenderLiving::getPspDistanceFadeAlpha()
+{
+    return s_pspDistanceFadeAlpha;
+}
+#endif
+
 namespace
 {
     void resetLivingRenderGLState()
@@ -102,6 +119,15 @@ void RenderLiving::doRenderLiving(EntityLiving* entityliving, double d, double d
         }
 
         renderEnable(RenderCapability::AlphaTest);
+#if PLATFORM_PSP
+        const float pspFadeAlpha = s_pspDistanceFadeAlpha;
+        const bool pspFading = (pspFadeAlpha < 0.99f);
+        if (pspFading) {
+            renderEnable(RenderCapability::Blend);
+            renderBlendFunc(RenderBlendFactor::SrcAlpha, RenderBlendFactor::OneMinusSrcAlpha);
+            renderColor4f(1.0f, 1.0f, 1.0f, pspFadeAlpha);
+        }
+#endif
         mainModel->setLivingAnimations(entityliving, limbSwing, limbAmount, f1);
         renderModel(entityliving, limbSwing, limbAmount, age, headYaw - bodyYaw, pitch, scale);
 
@@ -109,6 +135,13 @@ void RenderLiving::doRenderLiving(EntityLiving* entityliving, double d, double d
             int passResult = shouldRenderPass(entityliving, pass, f1);
             if (passResult > 0 && renderPassModel != nullptr) {
                 renderPassModel->setLivingAnimations(entityliving, limbSwing, limbAmount, f1);
+#if PLATFORM_PSP
+                if (pspFading) {
+                    renderEnable(RenderCapability::Blend);
+                    renderBlendFunc(RenderBlendFactor::SrcAlpha, RenderBlendFactor::OneMinusSrcAlpha);
+                    renderColor4f(1.0f, 1.0f, 1.0f, pspFadeAlpha);
+                }
+#endif
                 renderPassModel->render(entityliving, limbSwing, limbAmount, age, headYaw - bodyYaw, pitch, scale);
 
 #ifndef PS2_PLATFORM
@@ -152,6 +185,12 @@ void RenderLiving::doRenderLiving(EntityLiving* entityliving, double d, double d
                 renderEnable(RenderCapability::AlphaTest);
             }
         }
+#if PLATFORM_PSP
+        if (pspFading) {
+            renderColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            renderDisable(RenderCapability::Blend);
+        }
+#endif
 
         renderEquippedItems(entityliving, f1);
         float brightness = entityliving->getEntityBrightness(f1);

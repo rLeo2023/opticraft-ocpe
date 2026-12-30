@@ -37,6 +37,8 @@ private:
     LegacyOptionCheckbox *deflickerCheckbox;
     LegacyOptionCheckbox *lock30FpsCheckbox;
 #if PLATFORM_PSP
+    LegacyOptionCheckbox *rainSnowCheckbox;
+    LegacyOptionCheckbox *starsCheckbox;
     int_t pspPage;
 #endif
     VideoResetComboTracker videoResetTracker;

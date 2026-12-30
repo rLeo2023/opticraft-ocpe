@@ -51,6 +51,8 @@ void ThreadConnectToServer::start()
 #endif
 #if defined(WII_PLATFORM)
 	constexpr std::size_t kConnectStack = 96 * 1024;
+#elif defined(PSP_PLATFORM)
+	constexpr std::size_t kConnectStack = 32 * 1024;
 #else
 	constexpr std::size_t kConnectStack = 32 * 1024;
 #endif

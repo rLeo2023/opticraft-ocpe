@@ -318,20 +318,13 @@ void GuiIngameMenu::drawScreen(int_t mouseX, int_t mouseY, float_t partialTick)
 		if (!legacyDrawTitleTexture(mc, layout, width, zLevel, nullptr))
 			drawCenteredString(fontRenderer, "HERITAGE EDITION", width / 2, layout.titleY + 8, 0xffffff);
 
-		bool saving = !mc->theWorld->isSafeToSave(updateCounter2++);
 #if PLATFORM_PSP
-		static int s_pspSavingHold = 0;
-		if (saving)
-			s_pspSavingHold = 15;
-		else if (s_pspSavingHold > 0)
-			--s_pspSavingHold;
-		if (s_pspSavingHold > 0)
-		{
-			const std::string savingText = uiText("Saving level..");
-			const int_t textW = fontRenderer->getStringWidth(savingText);
-			drawString(fontRenderer, savingText, width - textW - 8, height - 16, 0xffffff);
-		}
+		// Avoid synchronous saveAllChunks() inside drawScreen() on Pause: on PSP Fat (32 MB)
+		// allocating NBT/zlib buffers while Pause UI loads causes OOM crashes. Saving is
+		// handled safely by the configurable Autosave timer and Save & Quit.
+		(void)updateCounter2;
 #else
+		bool saving = !mc->theWorld->isSafeToSave(updateCounter2++);
 		if (saving || updateCounter < 20)
 		{
 			float_t f1 = ((float_t)(updateCounter % 10) + partialTick) / 10.0f;
@@ -348,18 +341,16 @@ void GuiIngameMenu::drawScreen(int_t mouseX, int_t mouseY, float_t partialTick)
 	}
 
 	drawDefaultBackground();
+#if !PLATFORM_PSP
 	bool saving = !mc->theWorld->isSafeToSave(updateCounter2++);
-#if PLATFORM_PSP
-	if (saving)
-#else
 	if (saving || updateCounter < 20)
-#endif
 	{
 		float_t f1 = ((float_t)(updateCounter % 10) + partialTick) / 10.0f;
 		f1 = MathHelper::sin(f1 * 3.1415927f * 2.0f) * 0.2f + 0.8f;
 		int_t k = (int_t)(255.0f * f1);
 		drawString(fontRenderer, uiText("Saving level.."), 8, height - 16, k << 16 | k << 8 | k);
 	}
+#endif
 	drawCenteredString(fontRenderer, uiText("Game menu"), width / 2, 40, 0xffffff);
 	if (mc->thePlayer != nullptr)
 	{

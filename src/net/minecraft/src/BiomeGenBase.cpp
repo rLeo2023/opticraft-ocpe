@@ -343,7 +343,7 @@ void BiomeGenBase::updateBiomeColorIndex()
 
 int_t BiomeGenBase::getBiomeGrassColor() const
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     return ColorizerGrass::getGrassColorByIndex(cachedBiomeColorIndex);
 #else
     const double temp = (double)MathHelper::clamp_float(temperature, 0.0f, 1.0f);
@@ -354,7 +354,7 @@ int_t BiomeGenBase::getBiomeGrassColor() const
 
 int_t BiomeGenBase::getBiomeFoliageColor() const
 {
-#if PLATFORM_PS2
+#if PLATFORM_PS2 || PLATFORM_PSP
     return ColorizerFoliage::getFoliageColorByIndex(cachedBiomeColorIndex);
 #else
     const double temp = (double)MathHelper::clamp_float(temperature, 0.0f, 1.0f);

@@ -1,5 +1,8 @@
 #include "java/Math.h"
 #include "ChunkProviderHell.h"
+#if PLATFORM_PSP
+#include "psp/world/PspChunkBlockLight.h"
+#endif
 #include "java/Arithmetic.h"
 
 #include <cmath>
@@ -411,6 +414,9 @@ Chunk *ChunkProviderHell::provideChunk(int_t i, int_t j)
 			biomeArray[index] = static_cast<byte_t>(biomesForGeneration[index]->biomeID);
 	}
 	applyNetherSurface(chunk);
+#if PLATFORM_PSP
+	pspFloodNetherChunkBlockLight(abyte0.data(), chunk);
+#endif
 	chunk->resetRelightChecks();
 	return chunk;
 }

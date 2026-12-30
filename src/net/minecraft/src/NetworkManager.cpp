@@ -33,6 +33,24 @@ std::atomic<int_t> NetworkManager::numReadThreads{0};
 std::atomic<int_t> NetworkManager::numWriteThreads{0};
 std::mutex NetworkManager::threadSyncObject;
 
+#if defined(PSP_PLATFORM)
+namespace {
+volatile int s_pspLastReadPkt = -1;
+volatile int s_pspLastProcPkt = -1;
+void pspNetErrLog(const char *site, const char *what, unsigned long rx, unsigned long tx)
+{
+	if (FILE *f = std::fopen("wifi_diag.txt", "a"))
+	{
+		std::fprintf(f, "[netErr site=%s] what='%s' lastRead=%d lastProc=%d rx=%lu tx=%lu\n",
+			site, what ? what : "(null)",
+			static_cast<int>(s_pspLastReadPkt), static_cast<int>(s_pspLastProcPkt), rx, tx);
+		std::fflush(f);
+		std::fclose(f);
+	}
+}
+}
+#endif
+
 #if defined(CTR_PLATFORM)
 namespace
 {
@@ -78,6 +96,11 @@ inline bool isSmallReadQueuePacket(const Packet *packet, std::size_t packetBytes
 }
 #endif
 
+#if defined(PSP_PLATFORM)
+extern "C" int pspThreadLastErr;
+extern "C" const char* pspThreadLastStage;
+#endif
+
 NetworkManager::NetworkManager(const std::string &host, int_t port, const std::string &s, NetHandler *nethandler, int_t protocolVersion)
 	: networkSocket(JavaNetwork::createSocket())
 	, running(true)
@@ -118,7 +141,7 @@ NetworkManager::NetworkManager(const std::string &host, int_t port, const std::s
 	if (translationTarget == translator189::kTargetProtocol)
 		translator = std::make_unique<Translator189Connection>(host, static_cast<int>(port));
 
-#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 #ifdef PS2_PLATFORM
 	constexpr int kNetworkThreadPriority = Ps2ThreadPriority::kNetwork;
 #else
@@ -144,12 +167,22 @@ NetworkManager::NetworkManager(const std::string &host, int_t port, const std::s
 	// translator and zlib decode frames were live at the same time.
 	constexpr std::size_t kNetworkThreadStack = 96 * 1024;
 #else
+	#if defined(PSP_PLATFORM)
+	constexpr std::size_t kNetworkThreadStack = 24 * 1024;
+#else
 	constexpr std::size_t kNetworkThreadStack = 32 * 1024;
+#endif
 #endif
 	if (!platformReadThread.start(&NetworkManager::platformReadThreadEntry, this, kNetworkThreadStack, kNetworkThreadPriority, kNetworkThreadAffinity))
 	{
 		networkSocket->close();
+#if defined(PSP_PLATFORM)
+		char msg[96];
+		std::snprintf(msg, sizeof(msg), "Net read thr [%s]: 0x%08X", pspThreadLastStage, static_cast<unsigned int>(pspThreadLastErr));
+		throw std::runtime_error(msg);
+#else
 		throw std::runtime_error("Could not create network read thread");
+#endif
 	}
 	if (!platformWriteThread.start(&NetworkManager::platformWriteThreadEntry, this, kNetworkThreadStack, kNetworkThreadPriority, kNetworkThreadAffinity))
 	{
@@ -181,7 +214,7 @@ NetworkManager::NetworkManager(const std::string &host, int_t port, const std::s
 NetworkManager::~NetworkManager()
 {
 	networkShutdown("disconnect.closed", std::vector<std::string>());
-#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	if (platformReadThread.joinable() && !platformReadThread.isCurrent()) platformReadThread.join();
 	if (platformWriteThread.joinable() && !platformWriteThread.isCurrent()) platformWriteThread.join();
 #else
@@ -309,7 +342,14 @@ bool NetworkManager::sendPacket()
 	catch (std::exception &exception)
 	{
 		if (!terminating)
+		{
+#if defined(PSP_PLATFORM)
+			pspNetErrLog("sendPacket", exception.what(),
+				networkSocket ? networkSocket->getReceivedByteCount() : 0,
+				networkSocket ? networkSocket->getSentByteCount() : 0);
+#endif
 			onNetworkError(exception);
+		}
 		return false;
 	}
 	return flag;
@@ -317,14 +357,14 @@ bool NetworkManager::sendPacket()
 
 void NetworkManager::wakeThreads()
 {
-#if !defined(WII_PLATFORM) && !defined(PS2_PLATFORM) && !defined(CTR_PLATFORM)
+#if !defined(WII_PLATFORM) && !defined(PS2_PLATFORM) && !defined(CTR_PLATFORM) && !defined(PSP_PLATFORM)
 	threadSleepCondition.notify_all();
 #endif
 }
 
 bool NetworkManager::readPacket()
 {
-	#if defined(PS2_PLATFORM)
+	#if defined(PS2_PLATFORM) || defined(PSP_PLATFORM)
 	// The PS2 has 32 MB total RAM shared with the rest of the client. Bound a
 	// bursty server before queued packets can consume the heap used by chunks.
 	constexpr std::size_t MAX_READ_QUEUE_BYTES = 2 * 1024 * 1024;
@@ -379,6 +419,9 @@ bool NetworkManager::readPacket()
 
 		if (packet != nullptr)
 		{
+#if defined(PSP_PLATFORM)
+			s_pspLastReadPkt = static_cast<int>(packet->getPacketId());
+#endif
 			const int_t packetBytesSigned = packet->getPacketSize() + 1;
 			if (packetBytesSigned <= 0)
 				throw std::runtime_error("Invalid incoming packet size");
@@ -475,7 +518,7 @@ bool NetworkManager::readPacket()
 #endif
 				}
 
-#if defined(PS2_PLATFORM) || defined(WII_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 				// Do not turn a normal server chunk burst into a disconnect. Holding
 				// this one already-decoded packet while the game thread drains the
 				// bounded queue applies TCP backpressure and caps the peak at the
@@ -515,7 +558,14 @@ bool NetworkManager::readPacket()
 	catch (std::exception &exception)
 	{
 		if (!terminating)
+		{
+#if defined(PSP_PLATFORM)
+			pspNetErrLog("readPacket", exception.what(),
+				networkSocket ? networkSocket->getReceivedByteCount() : 0,
+				networkSocket ? networkSocket->getSentByteCount() : 0);
+#endif
 			onNetworkError(exception);
+		}
 		return false;
 	}
 	return flag;
@@ -592,7 +642,7 @@ void NetworkManager::networkShutdown(const std::string &s, const std::vector<std
 
 void NetworkManager::processReadPackets()
 {
-	#ifdef PS2_PLATFORM
+	#if defined(PS2_PLATFORM) || defined(PSP_PLATFORM)
 	constexpr int_t MAX_SEND_QUEUE_BYTES = 512 * 1024;
 	constexpr int_t MAX_PACKETS_PER_TICK = 128;
 	#elif defined(CTR_PLATFORM)
@@ -798,6 +848,9 @@ void NetworkManager::processReadPackets()
 #if defined(CTR_PLATFORM)
 				const int_t dispatchedPacketId = packet->getPacketId();
 #endif
+#if defined(PSP_PLATFORM)
+				s_pspLastProcPkt = static_cast<int>(packet->getPacketId());
+#endif
 				packet->processPacket(*netHandler);
 #if defined(CTR_PLATFORM)
 				// The login/respawn has now (re)established the world the
@@ -817,6 +870,11 @@ void NetworkManager::processReadPackets()
 			}
 			catch (std::exception &exception)
 			{
+#if defined(PSP_PLATFORM)
+				pspNetErrLog("processPacket", exception.what(),
+					networkSocket ? networkSocket->getReceivedByteCount() : 0,
+					networkSocket ? networkSocket->getSentByteCount() : 0);
+#endif
 				onNetworkError(exception);
 				std::lock_guard<PlatformMutex> guard(readQueueLock);
 				readPackets.clear();
@@ -906,7 +964,7 @@ void NetworkManager::closeConnection()
 	if (networkSocket != nullptr)
 		networkSocket->interruptRead();
 
-#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	// The writer closes the connection after the queued disconnect packet has
 	// been flushed. interruptRead() only shuts down the receive side here.
 #else
@@ -929,19 +987,23 @@ void NetworkManager::closeConnection()
 #endif
 }
 
-#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 void *NetworkManager::platformReadThreadEntry(void *argument)
 {
 	NetworkManager *manager = static_cast<NetworkManager *>(argument);
 	try { manager->readThreadRun(); }
 	catch (std::exception &exception)
 	{
-		// Never unwind a C++ exception through the LWP C entry point -- and
-		// never let a dead reader look like a laggy one either: surface it
-		// as a real disconnect so the player is not left in a zombie world.
 		MC_LOG_ERROR("game", "network read thread died: %s\n", exception.what());
 		if (!manager->terminating && !manager->serverTerminating)
+		{
+#if defined(PSP_PLATFORM)
+			pspNetErrLog("readThreadEntry", exception.what(),
+				manager->networkSocket ? manager->networkSocket->getReceivedByteCount() : 0,
+				manager->networkSocket ? manager->networkSocket->getSentByteCount() : 0);
+#endif
 			manager->onNetworkError(exception);
+		}
 	}
 	catch (...)
 	{
@@ -959,12 +1021,16 @@ void *NetworkManager::platformWriteThreadEntry(void *argument)
 	try { manager->writeThreadRun(); }
 	catch (std::exception &exception)
 	{
-		// A dead writer is worse than a dead reader: nothing this client
-		// sends ever leaves the console, movement included, while incoming
-		// chunks keep the world looking alive. Disconnect visibly instead.
 		MC_LOG_ERROR("game", "network write thread died: %s\n", exception.what());
 		if (!manager->terminating && !manager->serverTerminating)
+		{
+#if defined(PSP_PLATFORM)
+			pspNetErrLog("writeThreadEntry", exception.what(),
+				manager->networkSocket ? manager->networkSocket->getReceivedByteCount() : 0,
+				manager->networkSocket ? manager->networkSocket->getSentByteCount() : 0);
+#endif
 			manager->onNetworkError(exception);
+		}
 	}
 	catch (...)
 	{
@@ -1016,7 +1082,14 @@ void NetworkManager::writeThreadRun()
 			catch (std::exception &exception)
 			{
 				if (!terminating)
+				{
+#if defined(PSP_PLATFORM)
+					pspNetErrLog("writeFlush", exception.what(),
+						networkSocket ? networkSocket->getReceivedByteCount() : 0,
+						networkSocket ? networkSocket->getSentByteCount() : 0);
+#endif
 					onNetworkError(exception);
+				}
 				MC_LOG_ERROR("game", "%s\n", exception.what());
 			}
 #if defined(CTR_PLATFORM)
@@ -1079,6 +1152,8 @@ void NetworkManager::sleepThread()
 	// waits. (newlib hides usleep under strict -std=c++17, so the Wii's
 	// usleep(2000) is not available here.)
 	svcSleepThread(2000 * 1000LL);
+#elif defined(PSP_PLATFORM)
+	sceKernelDelayThread(2000);
 #elif defined(PS2_PLATFORM)
 	// PS2 libstdc++ does not provide a dependable std::thread/condition_variable
 	// backend. Use the EE kernel scheduler directly.
@@ -1122,7 +1197,7 @@ void NetworkManager::handleNetworkException(NetworkManager *networkmanager, std:
 
 std::thread *NetworkManager::getReadThread(NetworkManager *networkmanager)
 {
-#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	(void)networkmanager;
 	return nullptr;
 #else
@@ -1132,7 +1207,7 @@ std::thread *NetworkManager::getReadThread(NetworkManager *networkmanager)
 
 std::thread *NetworkManager::getWriteThread(NetworkManager *networkmanager)
 {
-#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM)
+#if defined(WII_PLATFORM) || defined(PS2_PLATFORM) || defined(CTR_PLATFORM) || defined(PSP_PLATFORM)
 	(void)networkmanager;
 	return nullptr;
 #else

@@ -3,6 +3,9 @@
 #include "RenderEngine.h"
 #include "platform/Log.h"
 #include "platform/PlatformConfig.h"
+#if PLATFORM_PSP
+#include "psp/system/PspBootstrap.h"
+#endif
 #include "platform/TextureResidencyPolicy.h"
 #include "legacy/LegacyPanoramaUpload.h"
 #include "java/Arithmetic.h"
@@ -354,6 +357,32 @@ bool RenderEngine::loadTextureStreamInto(const std::string &s, int_t texture, st
 	bool loaded = false;
 	try
 	{
+		const std::string normalizedPath = normalizedTexturePath(s);
+		int_t decodeMaxDim = 0;
+#if PLATFORM_PSP
+		if (!PspBootstrap::isSlimRam())
+		{
+			if (normalizedPath.rfind("/legacy/", 0) == 0)
+				renderPspPurgeVboPool();
+			const bool isPanorama = (normalizedPath == "/legacy/panorama.png" ||
+			                         normalizedPath == "/legacy/panorama-night.png");
+			if (!isPanorama)
+			{
+				const bool keepCrisp =
+					normalizedPath == "/terrain.png" ||
+					normalizedPath == "/gui/items.png" ||
+					normalizedPath == "/gui/gui.png" ||
+					normalizedPath == "/gui/icons.png" ||
+					normalizedPath == "/gui/container.png" ||
+					normalizedPath == "/gui/inventory.png" ||
+					normalizedPath == "/gui/crafting.png" ||
+					normalizedPath == "/gui/furnace.png" ||
+					normalizedPath == "/environment/clouds.png" ||
+					normalizedPath.rfind("/font/", 0) == 0;
+				decodeMaxDim = keepCrisp ? 256 : 128;
+			}
+		}
+#endif
 		std::unique_ptr<BufferedImage> image;
 		if (s.rfind("##", 0) == 0)
 		{
@@ -362,19 +391,17 @@ bool RenderEngine::loadTextureStreamInto(const std::string &s, int_t texture, st
 		else if (s.rfind("%clamp%", 0) == 0)
 		{
 			clampTexture = true;
-			image = readTextureImage(inputstream);
+			image = readTextureImage(inputstream, decodeMaxDim);
 		}
 		else if (s.rfind("%blur%", 0) == 0)
 		{
 			blurTexture = true;
-			image = readTextureImage(inputstream);
+			image = readTextureImage(inputstream, decodeMaxDim);
 		}
 		else
 		{
-			image = readTextureImage(inputstream);
+			image = readTextureImage(inputstream, decodeMaxDim);
 		}
-
-		const std::string normalizedPath = normalizedTexturePath(s);
 		image = legacyPreparePanoramaForUpload(normalizedPath, std::move(image));
 
 		// Minecraft 1.2.5 player/biped models use 64x32 texture format.
@@ -539,6 +566,29 @@ bool RenderEngine::loadTextureStreamInto(const std::string &s, int_t texture, st
 				{
 					image = std::make_unique<BufferedImage>(image->downscaleToMax(256));
 				}
+			}
+		}
+#elif PLATFORM_PSP
+		if (image && !PspBootstrap::isSlimRam())
+		{
+			// On 32 MB PSP-1000 Fat only, keep core atlases, fonts, and HUD sharp
+			// at up to 256px while capping secondary textures (mobs, sky/env, art,
+			// title/legacy backgrounds) to 128px for 4x lower RAM/VRAM usage.
+			const bool keepCrisp =
+				normalizedPath == "/terrain.png" ||
+				normalizedPath == "/gui/items.png" ||
+				normalizedPath == "/gui/gui.png" ||
+				normalizedPath == "/gui/icons.png" ||
+				normalizedPath == "/gui/container.png" ||
+				normalizedPath == "/gui/inventory.png" ||
+				normalizedPath == "/gui/crafting.png" ||
+				normalizedPath == "/gui/furnace.png" ||
+				normalizedPath == "/environment/clouds.png" ||
+				normalizedPath.rfind("/font/", 0) == 0;
+			const int_t fatMax = keepCrisp ? 256 : 128;
+			if (image->getWidth() > fatMax || image->getHeight() > fatMax)
+			{
+				image = std::make_unique<BufferedImage>(image->downscaleToMax(fatMax));
 			}
 		}
 #endif
@@ -1934,6 +1984,11 @@ void RenderEngine::registerTextureFX(TextureFX *texturefx, bool takeOwnership)
 
 void RenderEngine::updateDynamicTextures()
 {
+#if PLATFORM_PSP
+	++dynamicTextureTickCounter;
+	if ((dynamicTextureTickCounter & 1) != 0 && dynamicTexturesUpdated)
+		return;
+#endif
 	const int_t terrainTexture = getTexture("/terrain.png");
 	const int_t itemsTexture = getTexture("/gui/items.png");
 	syncCustomAnimationTileWidths();
@@ -2152,14 +2207,14 @@ void RenderEngine::bindTexture(int_t i)
 	renderBindTexture(i);
 }
 
-std::unique_ptr<BufferedImage> RenderEngine::readTextureImage(std::istream *inputstream)
+std::unique_ptr<BufferedImage> RenderEngine::readTextureImage(std::istream *inputstream, int_t maxDim)
 {
 	if (inputstream == nullptr || !*inputstream)
 		return nullptr;
 	std::unique_ptr<std::istream> guard(inputstream);
 	try
 	{
-		return std::unique_ptr<BufferedImage>(new BufferedImage(BufferedImage::ImageIO_read(*inputstream)));
+		return std::unique_ptr<BufferedImage>(new BufferedImage(BufferedImage::ImageIO_read(*inputstream, maxDim)));
 	}
 	catch (...)
 	{
