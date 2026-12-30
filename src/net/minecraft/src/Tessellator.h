@@ -51,7 +51,7 @@ public:
 	static int_t packOpaqueColorLegacy(int_t red, int_t green, int_t blue);
 	bool setPackedFaceStateLegacy(int_t packedColor, int_t packedBrightness);
 #endif
-#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM)
+#if PLATFORM_PC_LEGACY || defined(PS2_PLATFORM) || PLATFORM_PSP
 	bool addAxisAlignedFaceWithUVFast(int_t side, tess_coord_t x, tess_coord_t y, tess_coord_t z,
 		tess_coord_t width, tess_coord_t height,
 		tess_coord_t u0, tess_coord_t u1, tess_coord_t v0, tess_coord_t v1);

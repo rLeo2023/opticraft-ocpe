@@ -228,6 +228,59 @@ void ItemRenderer::emitItemIn2DGeometry(Tessellator* tessellator, float maxU, fl
 }
 
 void ItemRenderer::renderItemIn2D(Tessellator* tessellator, float maxU, float minV, float minU, float maxV) {
+#if PLATFORM_PSP
+    struct PspItem2DCacheEntry {
+        int list = 0;
+        float maxU = -1.0f;
+        float minV = -1.0f;
+        float minU = -1.0f;
+        float maxV = -1.0f;
+    };
+    static constexpr int kCacheSize = 128;
+    static PspItem2DCacheEntry s_cache[kCacheSize];
+    static int s_nextReplace = 0;
+
+    for (int i = 0; i < kCacheSize; ++i) {
+        if (s_cache[i].list != 0 &&
+            s_cache[i].maxU == maxU && s_cache[i].minV == minV &&
+            s_cache[i].minU == minU && s_cache[i].maxV == maxV) {
+            renderCallDisplayList(s_cache[i].list);
+            return;
+        }
+    }
+
+    int slot = -1;
+    for (int i = 0; i < kCacheSize; ++i) {
+        if (s_cache[i].list == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        slot = s_nextReplace;
+        s_nextReplace = (s_nextReplace + 1) % kCacheSize;
+    }
+
+    int list = s_cache[slot].list;
+    if (list == 0)
+        list = renderGenerateDisplayLists(1);
+
+    if (list != 0) {
+        renderBeginDisplayList(list);
+        tessellator->startDrawingQuads();
+        emitItemIn2DGeometry(tessellator, maxU, minV, minU, maxV);
+        tessellator->draw();
+        renderEndDisplayList();
+
+        s_cache[slot].list = list;
+        s_cache[slot].maxU = maxU;
+        s_cache[slot].minV = minV;
+        s_cache[slot].minU = minU;
+        s_cache[slot].maxV = maxV;
+        renderCallDisplayList(list);
+        return;
+    }
+#endif
     tessellator->startDrawingQuads();
     emitItemIn2DGeometry(tessellator, maxU, minV, minU, maxV);
     tessellator->draw();
